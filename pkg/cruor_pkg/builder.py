@@ -1,0 +1,333 @@
+"""Recipe loader, source fetcher/verifier, and package builder."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .archive import pack_package, sha256_file
+from .models import PkgInfo, RecipeError, VerificationError
+from .repo import build_index
+
+def _split_words(val: str) -> list[str]:
+    return [w for w in val.split() if w]
+
+
+def find_project_root(start: Path | None = None) -> Path:
+    cur = (start or Path.cwd()).resolve()
+    for candidate in (cur, *cur.parents):
+        if (candidate / "profiles" / "common.env").is_file() and (candidate / "cruor").is_file():
+            return candidate
+    raise RecipeError("Could not locate CruorLinux project root (profiles/common.env)")
+
+
+def load_profile_env(project_root: Path, libc: str = "glibc", arch: str = "x86_64") -> dict[str, str]:
+    """Load common.env and <libc>-<arch>.env in a clean bash subshell."""
+    common_env = project_root / "profiles" / "common.env"
+    target_env = project_root / "profiles" / f"{libc}-{arch}.env"
+    if not common_env.is_file():
+        raise RecipeError(f"Missing common profile: {common_env}")
+    if not target_env.is_file():
+        raise RecipeError(f"Missing target profile: {target_env}")
+
+    clean_host_env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": str(project_root / "build"),
+        "TERM": os.environ.get("TERM", "xterm-256color"),
+        "CRUOR_ROOT": str(project_root),
+    }
+    cmd = [
+        "bash",
+        "-c",
+        f"set -a && source {shlex.quote(str(common_env))} && "
+        f"source {shlex.quote(str(target_env))} && env -0",
+    ]
+    res = subprocess.run(cmd, env=clean_host_env, capture_output=True, check=False)
+    if res.returncode != 0:
+        raise RecipeError(f"Failed loading profile {libc}-{arch}: {res.stderr.decode('utf-8', 'replace')}")
+
+    parsed: dict[str, str] = {}
+    for entry in res.stdout.split(b"\x00"):
+        if not entry:
+            continue
+        k, _, v = entry.decode("utf-8", "replace").partition("=")
+        parsed[k] = v
+    return parsed
+
+
+def discover_recipe(target: str, project_root: Path) -> Path:
+    """Resolve a recipe.sh path by package name, directory, or file path."""
+    candidate = Path(target)
+    if candidate.is_file():
+        return candidate.resolve()
+    if candidate.is_dir() and (candidate / "recipe.sh").is_file():
+        return (candidate / "recipe.sh").resolve()
+
+    recipes_dir = project_root / "recipes"
+    matches = sorted(recipes_dir.glob(f"*/{target}/recipe.sh"))
+    if len(matches) == 1:
+        return matches[0].resolve()
+    if len(matches) > 1:
+        raise RecipeError(f"Multiple recipes match {target!r}: {', '.join(str(m) for m in matches)}")
+    raise RecipeError(f"Recipe not found for {target!r} under {recipes_dir}")
+
+
+def inspect_recipe(recipe_path: Path, profile_env: dict[str, str]) -> dict[str, Any]:
+    """Source recipe.sh and return declared metadata and available shell functions."""
+    bash_code = r"""
+set -euo pipefail
+export RECIPE_DIR="$(cd "$(dirname "$1")" && pwd)"
+source "$1"
+_fn() { declare -F "$1" >/dev/null 2>&1 && echo "1" || echo "0"; }
+python3 -c '
+import json, sys
+keys = [
+    "pkgname", "pkgver", "pkgrel", "pkgdesc", "pkgtype", "arch",
+    "libc_support", "multilib", "depends", "depends_musl", "depends_32",
+    "makedepends", "provides", "conflicts", "triggers", "source", "sha256",
+]
+vals = sys.argv[1:]
+print(json.dumps(dict(zip(keys + ["has_prepare", "has_build", "has_package", "has_build_32", "has_package_32"], vals))))
+' \
+  "${pkgname:-}" "${pkgver:-}" "${pkgrel:-1}" "${pkgdesc:-}" "${pkgtype:-source}" "${arch:-x86_64}" \
+  "${libc_support[*]:-glibc}" "${multilib:-no}" "${depends[*]:-}" "${depends_musl[*]:-}" "${depends_32[*]:-}" \
+  "${makedepends[*]:-}" "${provides[*]:-}" "${conflicts[*]:-}" "${triggers[*]:-}" "${source[*]:-}" "${sha256[*]:-}" \
+  "$(_fn prepare)" "$(_fn build)" "$(_fn package)" "$(_fn build_32)" "$(_fn package_32)"
+"""
+    env = dict(profile_env)
+    env["CRUOR_RECIPE"] = str(recipe_path)
+    res = subprocess.run(
+        ["bash", "-c", bash_code, "_", str(recipe_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RecipeError(f"Failed inspecting {recipe_path}: {res.stderr}")
+    data = json.loads(res.stdout)
+    for k in ("has_prepare", "has_build", "has_package", "has_build_32", "has_package_32"):
+        data[k] = data[k] == "1"
+    if not data["pkgname"] or not data["pkgver"]:
+        raise RecipeError(f"Recipe {recipe_path} must define pkgname and pkgver")
+    return data
+
+
+def fetch_sources(
+    sources: list[str],
+    sha256s: list[str],
+    src_cache_dir: Path,
+    recipe_dir: Path,
+) -> list[Path]:
+    """Download or locate declared recipe sources and verify SHA-256 digests."""
+    if not sources:
+        return []
+    if sha256s and len(sha256s) != len(sources):
+        raise RecipeError(
+            f"Mismatch between source count ({len(sources)}) and sha256 count ({len(sha256s)})"
+        )
+
+    src_cache_dir.mkdir(parents=True, exist_ok=True)
+    resolved: list[Path] = []
+
+    for idx, src in enumerate(sources):
+        expected = sha256s[idx] if sha256s else "SKIP"
+        if src.startswith(("http://", "https://")):
+            filename = src.rstrip("/").split("/")[-1]
+            dest = src_cache_dir / filename
+            if not dest.is_file():
+                tmp = src_cache_dir / f".part-{filename}.{os.getpid()}"
+                try:
+                    subprocess.run(
+                        ["curl", "-fL", "--retry", "3", "-o", str(tmp), src],
+                        check=True,
+                    )
+                    os.replace(tmp, dest)
+                except subprocess.CalledProcessError as exc:
+                    if tmp.exists():
+                        tmp.unlink()
+                    raise RecipeError(f"Failed downloading {src}: {exc}") from exc
+        else:
+            dest = (recipe_dir / src).resolve()
+            if not dest.is_file():
+                raise RecipeError(f"Local recipe source not found: {dest}")
+
+        if expected != "SKIP":
+            actual = sha256_file(dest)
+            if actual != expected:
+                raise VerificationError(
+                    f"SHA-256 mismatch for {dest.name}: got {actual}, expected {expected}"
+                )
+        resolved.append(dest)
+
+    return resolved
+
+
+def _extract_sources(fetched: list[Path], src_root: Path) -> Path:
+    src_root.mkdir(parents=True, exist_ok=True)
+    archive_exts = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tar.bz2", ".tbz2", ".tar")
+    for item in fetched:
+        name = item.name
+        if name.endswith(archive_exts):
+            subprocess.run(["tar", "-xf", str(item), "-C", str(src_root)], check=True)
+        elif name.endswith(".zip"):
+            subprocess.run(["unzip", "-q", "-o", str(item), "-d", str(src_root)], check=True)
+        else:
+            shutil.copy2(item, src_root / name)
+
+    children = [p for p in src_root.iterdir() if p.is_dir()]
+    if len(children) == 1:
+        return children[0]
+    return src_root
+
+
+def _run_recipe_phase(
+    recipe_path: Path,
+    phase: str,
+    env: dict[str, str],
+    cwd: Path,
+) -> None:
+    runner = r"""
+set -euo pipefail
+apply_patches() {
+    local patch_dir="$1"
+    local p
+    for p in "$patch_dir"/*.patch; do
+        [ -e "$p" ] || continue
+        patch -Np1 -i "$p"
+    done
+}
+export -f apply_patches
+source "$1"
+"$2"
+"""
+    res = subprocess.run(
+        ["bash", "-c", runner, "_", str(recipe_path), phase],
+        cwd=str(cwd),
+        env=env,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RecipeError(f"Recipe {recipe_path} failed in phase {phase}() (exit {res.returncode})")
+
+
+def build_recipe(
+    target: str,
+    *,
+    project_root: Path | None = None,
+    libc: str = "glibc",
+    arch: str = "x86_64",
+    build_32bit: bool = True,
+) -> list[Path]:
+    """Build 64-bit (and optional 32-bit multilib) .cruor.tar.zst packages from a recipe."""
+    root = find_project_root(project_root)
+    profile_env = load_profile_env(root, libc=libc, arch=arch)
+    recipe_path = discover_recipe(target, root)
+    recipe_dir = recipe_path.parent
+    meta = inspect_recipe(recipe_path, profile_env)
+
+    supported_libcs = _split_words(meta["libc_support"])
+    if libc not in supported_libcs:
+        raise RecipeError(
+            f"Recipe {meta['pkgname']} supports [{', '.join(supported_libcs)}], not {libc!r}"
+        )
+    if not meta["has_package"]:
+        raise RecipeError(f"Recipe {recipe_path} is missing package() function")
+
+    work_base = Path(profile_env["CRUOR_BUILD_DIR"]) / "work" / f"{meta['pkgname']}-{libc}"
+    stage_64 = Path(profile_env["CRUOR_BUILD_DIR"]) / "stage" / f"{meta['pkgname']}-{libc}"
+    work_tmp = Path(profile_env["CRUOR_WORK_TMP"])
+    repo_dir = Path(profile_env["CRUOR_REPO_DIR"])
+    src_cache = Path(profile_env["CRUOR_SRC_DIR"])
+
+    for d in (work_base, stage_64):
+        if d.exists():
+            shutil.rmtree(d)
+    work_tmp.mkdir(parents=True, exist_ok=True)
+    work_base.mkdir(parents=True, exist_ok=True)
+    stage_64.mkdir(parents=True, exist_ok=True)
+
+    sources = _split_words(meta["source"])
+    sha256s = _split_words(meta["sha256"])
+    fetched = fetch_sources(sources, sha256s, src_cache, recipe_dir)
+    src_root = work_base / "src"
+    srcdir = _extract_sources(fetched, src_root)
+
+    run_env = dict(profile_env)
+    run_env.update(
+        {
+            "RECIPE_DIR": str(recipe_dir),
+            "WORKDIR": str(work_base),
+            "SRCDIR": str(srcdir),
+            "PKGDIR": str(stage_64),
+        }
+    )
+
+    if meta["has_prepare"]:
+        _run_recipe_phase(recipe_path, "prepare", run_env, srcdir)
+    if meta["pkgtype"] != "repack" and meta["has_build"]:
+        _run_recipe_phase(recipe_path, "build", run_env, srcdir)
+    _run_recipe_phase(recipe_path, "package", run_env, srcdir)
+
+    deps_raw = meta["depends_musl"] if (libc == "musl" and meta["depends_musl"]) else meta["depends"]
+    pkginfo_64 = PkgInfo(
+        name=meta["pkgname"],
+        version=meta["pkgver"],
+        release=meta["pkgrel"],
+        arch=meta["arch"],
+        libc=libc,
+        pkgtype=meta["pkgtype"],
+        description=meta["pkgdesc"],
+        depends=_split_words(deps_raw),
+        provides=_split_words(meta["provides"]),
+        conflicts=_split_words(meta["conflicts"]),
+        triggers=_split_words(meta["triggers"]),
+    )
+    install_script_path = recipe_dir / "install.sh"
+    install_script = (
+        install_script_path.read_text(encoding="utf-8") if install_script_path.is_file() else None
+    )
+
+    built: list[Path] = [
+        pack_package(stage_64, pkginfo_64, repo_dir, install_script=install_script)
+    ]
+
+    want_32 = (
+        build_32bit
+        and profile_env.get("CRUOR_MULTILIB") == "yes"
+        and meta["multilib"] == "yes"
+        and meta["has_package_32"]
+    )
+    if want_32:
+        stage_32 = Path(profile_env["CRUOR_BUILD_DIR"]) / "stage" / f"{meta['pkgname']}-32bit-{libc}"
+        if stage_32.exists():
+            shutil.rmtree(stage_32)
+        stage_32.mkdir(parents=True, exist_ok=True)
+
+        env_32 = dict(run_env)
+        env_32["PKGDIR"] = str(stage_32)
+        if meta["has_build_32"]:
+            _run_recipe_phase(recipe_path, "build_32", env_32, srcdir)
+        _run_recipe_phase(recipe_path, "package_32", env_32, srcdir)
+
+        deps_32 = _split_words(meta["depends_32"]) or [meta["pkgname"]]
+        pkginfo_32 = PkgInfo(
+            name=f"{meta['pkgname']}-32bit",
+            version=meta["pkgver"],
+            release=meta["pkgrel"],
+            arch=meta["arch"],
+            libc=libc,
+            pkgtype=meta["pkgtype"],
+            description=f"{meta['pkgdesc']} (32-bit multilib)".strip(),
+            depends=deps_32,
+            triggers=_split_words(meta["triggers"]),
+        )
+        built.append(pack_package(stage_32, pkginfo_32, repo_dir))
+
+    build_index(repo_dir)
+    return built

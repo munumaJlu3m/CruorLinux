@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+CRUOR_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONPATH="${CRUOR_ROOT}/pkg${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m cruor_pkg.cli "$@"
