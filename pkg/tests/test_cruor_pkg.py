@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from cruor_pkg.archive import inspect_package, pack_package
 from cruor_pkg.builder import build_recipe
+from cruor_pkg.cli import build_parser
 from cruor_pkg.db import CruorDB
 from cruor_pkg.models import (
     DependencyError,
@@ -235,6 +236,12 @@ package() {
         built_repack = build_recipe("binwrap", project_root=proj, libc="glibc")
         self.assertEqual(len(built_repack), 1)
         self.assertEqual(inspect_package(built_repack[0]).pkginfo.pkgtype, "repack")
+
+    def test_cli_passthrough_flags(self) -> None:
+        parser = build_parser()
+        args, unknown = parser.parse_known_args(["stage0", "--until", "04-glibc-p1"])
+        self.assertEqual(args.cmd, "stage0")
+        self.assertEqual(unknown, ["--until", "04-glibc-p1"])
 
 
 if __name__ == "__main__":

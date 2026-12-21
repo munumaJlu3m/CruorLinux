@@ -136,6 +136,8 @@ def fetch_sources(
     resolved: list[Path] = []
 
     for idx, src in enumerate(sources):
+        if src == "SKIP":
+            continue
         expected = sha256s[idx] if sha256s else "SKIP"
         if src.startswith(("http://", "https://")):
             filename = src.rstrip("/").split("/")[-1]
@@ -144,7 +146,15 @@ def fetch_sources(
                 tmp = src_cache_dir / f".part-{filename}.{os.getpid()}"
                 try:
                     subprocess.run(
-                        ["curl", "-fL", "--retry", "3", "-o", str(tmp), src],
+                        [
+                            "curl", "-fL",
+                            "--connect-timeout", "15",
+                            "--speed-limit", "2048",
+                            "--speed-time", "15",
+                            "--retry", "5",
+                            "-o", str(tmp),
+                            src,
+                        ],
                         check=True,
                     )
                     os.replace(tmp, dest)

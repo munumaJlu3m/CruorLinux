@@ -215,7 +215,6 @@ def build_parser() -> argparse.ArgumentParser:
         ("qemu", "run-qemu.sh", "Boot CruorLinux image in QEMU/KVM"),
     ):
         ps = sub.add_parser(cmd_name, help=help_txt)
-        ps.add_argument("script_args", nargs=argparse.REMAINDER)
         ps.set_defaults(func=lambda a, sf=script_file: _cmd_script_delegate(sf, a))
 
     return parser
@@ -223,7 +222,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if getattr(args, "cmd", None) in {"stage0", "chroot", "mkimage", "qemu"}:
+        args.script_args = unknown
+    elif unknown:
+        parser.error(f"unrecognized arguments: {' '.join(unknown)}")
     try:
         return args.func(args)
     except CruorPkgError as exc:
