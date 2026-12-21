@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/agetty -L ttyS0 115200 vt100

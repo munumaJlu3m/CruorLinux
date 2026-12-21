@@ -1,0 +1,29 @@
+pkgname="shadow"
+pkgver="4.20.5"
+pkgrel="1"
+pkgdesc="Shadow password utilities (login, su, passwd, useradd)"
+pkgtype="source"
+arch="x86_64"
+libc_support="glibc musl"
+multilib="no"
+depends="glibc"
+depends_musl="musl"
+
+source="https://github.com/shadow-maint/shadow/releases/download/${pkgver}/shadow-${pkgver}.tar.xz"
+sha256="SKIP"
+
+build() {
+    ./configure \
+        --prefix=/usr \
+        --bindir=/usr/bin \
+        --sbindir=/usr/bin \
+        --sysconfdir=/etc \
+        --disable-static \
+        --with-group-name-max-length=32 \
+        --without-libpam
+    make -j"$BUILD_JOBS"
+}
+
+package() {
+    make DESTDIR="$PKGDIR" exec_prefix=/usr install
+}

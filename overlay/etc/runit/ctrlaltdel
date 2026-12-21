@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/runit-init 6

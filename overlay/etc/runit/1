@@ -1,0 +1,71 @@
+#!/bin/sh
+# CruorLinux runit Stage 1: ранняя инициализация системы без initramfs
+
+PATH=/usr/bin:/usr/sbin
+export PATH
+
+echo ">>> CruorLinux: Stage 1 boot..."
+
+mountpoint -q /proc || mount -t proc proc /proc -o nosuid,noexec,nodev
+mountpoint -q /sys  || mount -t sysfs sysfs /sys -o nosuid,noexec,nodev
+mountpoint -q /dev  || mount -t devtmpfs devtmpfs /dev -o mode=0755,nosuid
+
+mkdir -p /dev/pts /dev/shm /run /tmp
+mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts -o mode=0620,gid=5,nosuid,noexec
+mountpoint -q /dev/shm || mount -t tmpfs shm /dev/shm -o mode=1777,nosuid,nodev
+mountpoint -q /run     || mount -t tmpfs run /run -o mode=0755,nosuid,nodev
+mountpoint -q /tmp     || mount -t tmpfs tmp /tmp -o mode=1777,nosuid,nodev
+
+# Перемонтируем корень rw и поднимаем точки монтирования из /etc/fstab (включая Btrfs @home/@snapshots)
+mount -o remount,rw /
+mount -a -t noproc,nosysfs,nodevtmpfs
+
+# Имя хоста
+if [ -r /etc/hostname ]; then
+    hostname "$(cat /etc/hostname)"
+else
+    hostname cruor
+fi
+
+# Loopback интерфейс
+if command -v ip >/dev/null 2>&1; then
+    ip link set lo up || true
+fi
+
+# Активируем zram (zstd) без дискового swap
+if [ -d /sys/block/zram0 ]; then
+    mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
+    zram_bytes=$(( mem_kb * 1024 / 2 ))
+    echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+    echo "$zram_bytes" > /sys/block/zram0/disksize
+    mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 || true
+fi
+
+# Параметры ядра sysctl
+if command -v sysctl >/dev/null 2>&1; then
+    sysctl --system >/dev/null 2>&1 || true
+fi
+
+# Инициализация устройств eudev
+if command -v udevd >/dev/null 2>&1; then
+    udevd --daemon
+    udevadm trigger --action=add --type=subsystems
+    udevadm trigger --action=add --type=devices
+    udevadm settle --timeout=10
+fi
+
+# Автозагрузка модулей ядра
+if [ -d /etc/modules-load.d ] && command -v modprobe >/dev/null 2>&1; then
+    for modfile in /etc/modules-load.d/*.conf; do
+        [ -r "$modfile" ] || continue
+        while read -r mod; do
+            case "$mod" in ""|\#*) continue ;; esac
+            modprobe "$mod" 2>/dev/null || true
+        done < "$modfile"
+    done
+fi
+
+mkdir -p /run/runit
+touch /run/utmp
+chmod 0664 /run/utmp
+rm -f /etc/runit/stopit /etc/runit/reboot

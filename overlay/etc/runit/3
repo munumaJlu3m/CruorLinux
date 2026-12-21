@@ -1,0 +1,19 @@
+#!/bin/sh
+# CruorLinux runit Stage 3: чистое завершение работы или перезагрузка
+
+PATH=/usr/bin:/usr/sbin
+export PATH
+
+echo ">>> CruorLinux: shutting down services..."
+sv -w196 force-stop /var/service/* >/dev/null 2>&1 || true
+sv exit /var/service/* >/dev/null 2>&1 || true
+
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --exit 2>/dev/null || true
+fi
+
+sync
+swapoff -a 2>/dev/null || true
+umount -a -r -t nosysfs,noproc,nodevtmpfs,notmpfs 2>/dev/null || true
+mount -o remount,ro / 2>/dev/null || true
+sync
