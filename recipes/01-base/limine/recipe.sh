@@ -10,7 +10,7 @@ depends="glibc"
 depends_musl="musl"
 
 source="https://github.com/Limine-Bootloader/Limine/releases/download/v${pkgver}/limine-${pkgver}.tar.xz https://github.com/Limine-Bootloader/Limine/releases/download/v${pkgver}/limine-binary.tar.xz"
-sha256="SKIP SKIP"
+sha256="5c33bcdccdf7bba02cd0be2d9621bb7db09187a0d9ed988d3babed6715ccb49d 112c67884dcd7c9d3c2305fa039776915ac1bd7d3eb971cb3e744ebb9218ad30"
 
 package() {
     # Собираем утилиту limine из исходников (только host/target CLI без LLVM)

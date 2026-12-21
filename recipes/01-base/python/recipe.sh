@@ -1,23 +1,23 @@
 pkgname="python"
 pkgver="3.14.11"
 pkgrel="1"
-pkgdesc="Python 3 runtime (used by cruor-pkg inside target OS)"
+pkgdesc="Python 3 runtime (used by cruor-pkg and meson inside target OS)"
 pkgtype="source"
 arch="x86_64"
 libc_support="glibc musl"
 multilib="no"
-depends="glibc openssl zlib-ng"
-depends_musl="musl openssl zlib-ng"
+depends="glibc openssl zlib-ng expat libffi readline"
+depends_musl="musl openssl zlib-ng expat libffi readline"
 triggers="ldconfig"
 
 source="https://www.python.org/ftp/python/${pkgver}/Python-${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335"
 
 build() {
     ./configure \
         --prefix=/usr \
         --enable-shared \
-        --with-system-expat=no \
+        --with-system-expat \
         --without-ensurepip \
         --disable-test-modules
     make -j"$BUILD_JOBS"

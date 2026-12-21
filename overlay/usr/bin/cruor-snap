@@ -1,0 +1,30 @@
+#!/bin/sh
+# Ручное управление Btrfs-снапшотами перед обновлениями CruorLinux
+set -eu
+
+SNAP_DIR="/.snapshots"
+CMD="${1:-list}"
+
+case "$CMD" in
+    create)
+        label="${2:-manual-$(date -u +%Y%m%d-%H%M%S)}"
+        mkdir -p "$SNAP_DIR"
+        btrfs subvolume snapshot -r / "$SNAP_DIR/$label"
+        echo "Snapshot created: $SNAP_DIR/$label"
+        ;;
+    list)
+        if [ -d "$SNAP_DIR" ]; then
+            btrfs subvolume list -o "$SNAP_DIR" || ls -la "$SNAP_DIR"
+        else
+            echo "No snapshots directory ($SNAP_DIR)"
+        fi
+        ;;
+    delete)
+        label="${2:?Usage: cruor-snap delete <name>}"
+        btrfs subvolume delete "$SNAP_DIR/$label"
+        ;;
+    *)
+        echo "Usage: cruor-snap {create [name]|list|delete <name>}" >&2
+        exit 2
+        ;;
+esac

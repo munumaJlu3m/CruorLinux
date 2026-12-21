@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Запускается ВНУТРИ чистого Stage 1 chroot (/cruor смонтирован в корень проекта)
+if [ ! -d "/cruor/profiles" ]; then
+    echo "ERROR: must run inside CruorLinux chroot (/cruor not found)" >&2
+    exit 1
+fi
+
+CRUOR_ROOT="/cruor"
+source "$CRUOR_ROOT/profiles/common.env"
+source "$CRUOR_ROOT/profiles/${CRUOR_LIBC:-glibc}-${CRUOR_ARCH:-x86_64}.env"
+
+STAMPS="$CRUOR_BUILD_DIR/stamps-stage1b-${CRUOR_LIBC}"
+WORK="$CRUOR_BUILD_DIR/stage1b-work-${CRUOR_LIBC}"
+mkdir -p "$CRUOR_WORK_TMP" "$STAMPS" "$WORK"
+
+export PATH="/usr/bin"
+export LC_ALL="C.UTF-8"
+
+extract_clean() {
+    local archive="$1" dest="$2"
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    tar -xf "$CRUOR_SRC_DIR/$archive" -C "$dest"
+    find "$dest" -mindepth 1 -maxdepth 1 -type d | head -n1
+}
+
+step() {
+    local name="$1"
+    shift
+    if [ -f "$STAMPS/$name.done" ]; then
+        echo "[stage1b] Skipping completed: $name"
+        return 0
+    fi
+    echo "[stage1b] >>> Building $name in clean chroot..."
+    "$@"
+    touch "$STAMPS/$name.done"
+    echo "[stage1b] === DONE: $name ==="
+}
+
+b_zlib_ng() {
+    local s; s="$(extract_clean 2.3.3.tar.gz "$WORK/zlib-ng")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --zlib-compat && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/zlib-ng"
+}
+
+b_pkgconf() {
+    local s; s="$(extract_clean pkgconf-3.0.11.tar.xz "$WORK/pkgconf")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static && make -j"$BUILD_JOBS" && make install && ln -sfn pkgconf /usr/bin/pkg-config)
+    rm -rf "$WORK/pkgconf"
+}
+
+b_bison() {
+    local s; s="$(extract_clean bison-3.8.2.tar.xz "$WORK/bison")"
+    (cd "$s" && ./configure --prefix=/usr && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/bison"
+}
+
+b_flex() {
+    local s; s="$(extract_clean flex-2.7.24.tar.gz "$WORK/flex")"
+    (cd "$s" && ./configure --prefix=/usr --disable-static && make -j"$BUILD_JOBS" && make install && ln -sfn flex /usr/bin/lex)
+    rm -rf "$WORK/flex"
+}
+
+b_bc() {
+    local s; s="$(extract_clean bc-7.0.3.tar.gz "$WORK/bc")"
+    (cd "$s" && CC=gcc ./configure.sh --prefix=/usr -G -O3 -r && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/bc"
+}
+
+b_gperf() {
+    local s; s="$(extract_clean gperf-3.3.tar.gz "$WORK/gperf")"
+    (cd "$s" && ./configure --prefix=/usr && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/gperf"
+}
+
+b_libffi() {
+    local s; s="$(extract_clean libffi-3.8.3.tar.gz "$WORK/libffi")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static --with-gcc-arch=x86-64-v2 && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/libffi"
+}
+
+b_expat() {
+    local s; s="$(extract_clean expat-2.11.0.tar.gz "$WORK/expat")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/expat"
+}
+
+b_perl() {
+    local s; s="$(extract_clean perl-5.44.0.tar.xz "$WORK/perl")"
+    (cd "$s" && sh Configure -des -Dprefix=/usr -Dvendorprefix=/usr -Dprivlib=/usr/lib/perl5/core_perl -Darchlib=/usr/lib/perl5/core_perl -Dsitelib=/usr/lib/perl5/site_perl -Dsitearch=/usr/lib/perl5/site_perl -Dvendorlib=/usr/lib/perl5/vendor_perl -Dvendorarch=/usr/lib/perl5/vendor_perl -Duseshrplib -Dusethreads && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/perl"
+}
+
+b_libxcrypt() {
+    local s; s="$(extract_clean libxcrypt-4.5.2.tar.xz "$WORK/libxcrypt")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --enable-hashes=strong,glibc --enable-obsolete-api=no --disable-static --disable-failure-tokens && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/libxcrypt"
+}
+
+b_openssl() {
+    local s; s="$(extract_clean openssl-3.5.10.tar.gz "$WORK/openssl")"
+    (cd "$s" && ./Configure linux-x86_64 --prefix=/usr --openssldir=/etc/ssl --libdir=lib shared zlib-dynamic && make -j"$BUILD_JOBS" && make install_sw install_ssldirs)
+    rm -rf "$WORK/openssl"
+}
+
+b_readline() {
+    local s; s="$(extract_clean readline-8.3.tar.gz "$WORK/readline")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static --with-curses && make -j"$BUILD_JOBS" SHLIB_LIBS="-lncursesw" && make install)
+    rm -rf "$WORK/readline"
+}
+
+b_python() {
+    local s; s="$(extract_clean Python-3.14.11.tar.xz "$WORK/python")"
+    (cd "$s" && ./configure --prefix=/usr --enable-shared --with-system-expat --without-ensurepip --disable-test-modules && make -j"$BUILD_JOBS" && make install && ln -sfn python3 /usr/bin/python)
+    rm -rf "$WORK/python"
+}
+
+b_elfutils() {
+    local s; s="$(extract_clean elfutils-0.197.tar.bz2 "$WORK/elfutils")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-debuginfod --enable-libdebuginfod=dummy && make -j"$BUILD_JOBS" -C lib && make -j"$BUILD_JOBS" -C libelf && make -C libelf install && install -Dm644 config/libelf.pc /usr/lib/pkgconfig/libelf.pc && rm -f /usr/lib/libelf.a)
+    rm -rf "$WORK/elfutils"
+}
+
+b_texinfo() {
+    local s; s="$(extract_clean texinfo-7.3.tar.xz "$WORK/texinfo")"
+    (cd "$s" && ./configure --prefix=/usr && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/texinfo"
+}
+
+b_gettext() {
+    local s; s="$(extract_clean gettext-1.0.tar.xz "$WORK/gettext")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/gettext"
+}
+
+b_libcap() {
+    local s; s="$(extract_clean libcap-2.78.tar.xz "$WORK/libcap")"
+    (cd "$s" && make -j"$BUILD_JOBS" prefix=/usr lib=lib && make prefix=/usr lib=lib RAISE_SETFCAP=no install)
+    rm -rf "$WORK/libcap"
+}
+
+b_util_linux_libs() {
+    local s; s="$(extract_clean util-linux-2.42.4.tar.xz "$WORK/util-linux-libs")"
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --bindir=/usr/bin --sbindir=/usr/bin --runstatedir=/run --disable-chfn-chsh --disable-login --disable-nologin --disable-su --disable-setpriv --disable-runuser --disable-pylibmount --disable-static --without-python --without-systemd --without-systemdsystemunitdir && make -j"$BUILD_JOBS" && make install)
+    rm -rf "$WORK/util-linux-libs"
+}
+
+step 01-zlib-ng b_zlib_ng
+step 02-pkgconf b_pkgconf
+step 03-bison b_bison
+step 04-flex b_flex
+step 05-bc b_bc
+step 06-gperf b_gperf
+step 07-libffi b_libffi
+step 08-expat b_expat
+step 09-libxcrypt b_libxcrypt
+step 10-perl b_perl
+step 11-openssl b_openssl
+step 12-readline b_readline
+step 13-python b_python
+step 14-elfutils b_elfutils
+step 15-texinfo b_texinfo
+step 16-gettext b_gettext
+step 17-libcap b_libcap
+step 18-util-linux b_util_linux_libs
+
+ldconfig
+echo "[stage1b] Chroot build environment ready: python3=$(python3 --version), gcc=$(gcc --version | head -n1)"

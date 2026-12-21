@@ -113,12 +113,31 @@ done
 ROOT_IMG="$WORK/root.btrfs.img"
 ROOT_IMG_BYTES=$(( ROOT_SECTORS * 512 ))
 truncate -s "$ROOT_IMG_BYTES" "$ROOT_IMG"
-mkfs.btrfs -f -L "CRUOR_ROOT" \
-    --rootdir "$BTRFS_STAGE" \
-    --subvol "rw:@" \
-    --subvol "rw:@home" \
-    --subvol "rw:@snapshots" \
-    "$ROOT_IMG" >/dev/null
+
+# Создаём Btrfs с владельцем 0:0 (root:root) и сохранением setuid-прав даже при сборке без sudo
+_run_btrfs_mkfs() {
+    mkfs.btrfs -f -L "CRUOR_ROOT" \
+        --rootdir "$BTRFS_STAGE" \
+        --subvol "rw:@" \
+        --subvol "rw:@home" \
+        --subvol "rw:@snapshots" \
+        "$ROOT_IMG" >/dev/null
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+    _run_btrfs_mkfs
+else
+    unshare --user --map-root-user bash -c '
+        set -euo pipefail
+        [ -f "$1/@/etc/shadow" ] && chmod 0600 "$1/@/etc/shadow"
+        mkfs.btrfs -f -L "CRUOR_ROOT" \
+            --rootdir "$1" \
+            --subvol "rw:@" \
+            --subvol "rw:@home" \
+            --subvol "rw:@snapshots" \
+            "$2" >/dev/null
+    ' _ "$BTRFS_STAGE" "$ROOT_IMG"
+fi
 
 # 3. Записываем оба раздела в GPT-образ
 dd if="$ESP_IMG" of="$OUT_IMG" bs=512 seek="$ESP_START_SEC" conv=notrunc status=none

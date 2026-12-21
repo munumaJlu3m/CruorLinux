@@ -11,7 +11,7 @@ depends_musl="musl util-linux zlib-ng zstd eudev openssl"
 triggers="ldconfig"
 
 source="https://cdn.kernel.org/pub/linux/kernel/people/kdave/btrfs-progs/btrfs-progs-v${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="d37b63403d25fe025704c758e6a3da0979ae50c30c5f02aa78e4410e7b346e3a"
 
 build() {
     ./configure \

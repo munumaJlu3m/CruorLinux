@@ -11,7 +11,7 @@ depends_musl="musl"
 triggers="ldconfig"
 
 source="https://github.com/meta/zstd/releases/download/v${pkgver}/zstd-${pkgver}.tar.gz"
-sha256="SKIP"
+sha256="2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8"
 
 build() {
     make -j"$BUILD_JOBS" PREFIX=/usr LIBDIR=/usr/lib

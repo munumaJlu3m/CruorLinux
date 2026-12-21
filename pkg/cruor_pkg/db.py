@@ -58,7 +58,7 @@ PROTECTED_DIRS = frozenset(
 )
 
 
-USRMERGE_SYMLINK_DIRS = frozenset({"bin", "sbin", "lib", "lib32", "lib64", "usr/sbin"})
+USRMERGE_SYMLINK_DIRS = frozenset({"bin", "sbin", "lib", "lib32", "lib64", "usr/lib64", "usr/sbin"})
 
 
 class CruorDB:

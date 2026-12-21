@@ -19,12 +19,23 @@ while IFS='|' read -r name ver fname url; do
         curl -fL --connect-timeout 15 --speed-limit 2048 --speed-time 15 --retry 5 --retry-delay 2 -o "$tmp" "$url"
         mv -f "$tmp" "$dest"
     fi
-    # Быстрая проверка целостности архива без распаковки
-    if ! tar -tf "$dest" >/dev/null 2>&1; then
-        echo "ERROR: corrupted archive $dest" >&2
-        rm -f "$dest"
-        exit 1
-    fi
+    # Быстрая проверка целостности тарбола без распаковки
+    case "$dest" in
+        *.tar|*.tar.*|*.tgz|*.txz|*.tbz2)
+            if ! tar -tf "$dest" >/dev/null 2>&1; then
+                echo "ERROR: corrupted archive $dest" >&2
+                rm -f "$dest"
+                exit 1
+            fi
+            ;;
+        *)
+            if [ ! -s "$dest" ]; then
+                echo "ERROR: empty file $dest" >&2
+                rm -f "$dest"
+                exit 1
+            fi
+            ;;
+    esac
 done < "$MANIFEST"
 
 if [ -f "$LOCKFILE" ]; then

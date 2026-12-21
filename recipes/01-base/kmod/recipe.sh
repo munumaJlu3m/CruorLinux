@@ -11,7 +11,7 @@ depends_musl="musl zstd zlib-ng"
 triggers="ldconfig"
 
 source="https://cdn.kernel.org/pub/linux/utils/kernel/kmod/kmod-${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="4c7942dda4793d08f975270322db582c9701438afd4d76ed9e6e7cf4094cb967"
 
 build() {
     ./configure \

@@ -10,7 +10,7 @@ depends="openssl"
 depends_musl="openssl"
 
 source="https://curl.se/ca/cacert.pem"
-sha256="SKIP"
+sha256="e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12"
 
 package() {
     install -Dm644 "$SRCDIR/cacert.pem" "$PKGDIR/etc/ssl/certs/ca-certificates.crt"

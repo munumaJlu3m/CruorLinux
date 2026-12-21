@@ -6,11 +6,11 @@ pkgtype="source"
 arch="x86_64"
 libc_support="glibc musl"
 multilib="no"
-depends="glibc"
-depends_musl="musl"
+depends="glibc libxcrypt"
+depends_musl="musl libxcrypt"
 
 source="https://www.cpan.org/src/5.0/perl-${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="505cf43912e9480495c344c70260452e32aa2a73c546a026b3f100053b23ce91"
 
 build() {
     sh Configure -des \

@@ -6,11 +6,11 @@ pkgtype="source"
 arch="x86_64"
 libc_support="glibc musl"
 multilib="no"
-depends="glibc"
-depends_musl="musl"
+depends="glibc libxcrypt"
+depends_musl="musl libxcrypt"
 
 source="https://github.com/shadow-maint/shadow/releases/download/${pkgver}/shadow-${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="31bd734264278d49e6098282274a20f6bc2fe7224ccecd722a4d21cc45dc980b"
 
 build() {
     ./configure \

@@ -8,10 +8,11 @@ libc_support="glibc musl"
 multilib="no"
 depends="kmod"
 depends_musl="kmod"
+makedepends="bc bison flex perl elfutils openssl"
 triggers="depmod"
 
 source="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c"
 
 prepare() {
     make mrproper

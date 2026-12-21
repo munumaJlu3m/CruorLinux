@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/bin/dhcpcd -B -M
+exec /usr/bin/dhcpcd -B

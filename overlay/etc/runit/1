@@ -20,6 +20,11 @@ mountpoint -q /tmp     || mount -t tmpfs tmp /tmp -o mode=1777,nosuid,nodev
 mount -o remount,rw /
 mount -a -t noproc,nosysfs,nodevtmpfs
 
+# Обновляем ld.so.cache при первом старте, если ещё не создан
+if [ ! -s /etc/ld.so.cache ] && command -v ldconfig >/dev/null 2>&1; then
+    ldconfig || true
+fi
+
 # Имя хоста
 if [ -r /etc/hostname ]; then
     hostname "$(cat /etc/hostname)"

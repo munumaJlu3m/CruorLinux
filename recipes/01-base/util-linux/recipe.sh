@@ -11,7 +11,7 @@ depends_musl="musl zlib-ng"
 triggers="ldconfig"
 
 source="https://cdn.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-${pkgver}.tar.xz"
-sha256="SKIP"
+sha256="fbd62a100ab7bb8746ba0661255c3c48185b1e9021507c624da01fbc696330ec"
 
 build() {
     ./configure \

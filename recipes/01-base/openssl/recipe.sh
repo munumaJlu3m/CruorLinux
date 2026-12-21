@@ -11,7 +11,7 @@ depends_musl="musl"
 triggers="ldconfig"
 
 source="https://github.com/openssl/openssl/releases/download/openssl-${pkgver}/openssl-${pkgver}.tar.gz"
-sha256="SKIP"
+sha256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
 
 build() {
     ./Configure linux-x86_64 \

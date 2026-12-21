@@ -12,7 +12,7 @@ provides="udev libudev"
 triggers="ldconfig"
 
 source="https://github.com/eudev-project/eudev/releases/download/v${pkgver}/eudev-${pkgver}.tar.gz"
-sha256="SKIP"
+sha256="ccd413076d331ca0e59a33e6f0e1613fba117af7d8a27d34530e88825ba24579"
 
 build() {
     ./configure \

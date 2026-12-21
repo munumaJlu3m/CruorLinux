@@ -15,6 +15,7 @@ sha256=""
 package() {
     install -d "$PKGDIR/usr/lib/cruor-pkg" "$PKGDIR/usr/bin"
     cp -a "$CRUOR_ROOT/pkg/cruor_pkg" "$PKGDIR/usr/lib/cruor-pkg/"
+    find "$PKGDIR" -type d -name '__pycache__' -exec rm -rf {} +
     cat > "$PKGDIR/usr/bin/cruor-pkg" <<'EOF'
 #!/bin/sh
 export PYTHONPATH="/usr/lib/cruor-pkg${PYTHONPATH:+:$PYTHONPATH}"

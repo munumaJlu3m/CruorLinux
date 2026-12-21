@@ -123,7 +123,7 @@ try:
     time.sleep(1.5)
     os.write(master, b"uname -a; free -m; cat /proc/swaps; ps -eo pid,comm,rss; printf 'CRUOR_%s\\n' DONE\n")
     read_until(b"CRUOR_DONE", timeout=20.0)
-    os.write(master, b"poweroff -f\n")
+    os.write(master, b"poweroff\n")
     proc.wait(timeout=20)
 finally:
     os.close(master)
