@@ -28,4 +28,9 @@ build() {
 
 package() {
     make DESTDIR="$PKGDIR" install
+    if [ -d "$PKGDIR/usr/sbin" ]; then
+        install -d "$PKGDIR/usr/bin"
+        mv "$PKGDIR/usr/sbin"/* "$PKGDIR/usr/bin/" 2>/dev/null || true
+        rmdir "$PKGDIR/usr/sbin" 2>/dev/null || true
+    fi
 }
