@@ -1,0 +1,15 @@
+# Сборочные артефакты, кэши и временные файлы
+build/
+cache/
+out/
+*.cruor.tar.zst
+*.img
+*.qcow2
+*.iso
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
