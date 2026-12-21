@@ -38,7 +38,7 @@ done
 
 export LFS TOOLS
 export PATH="$TOOLS/bin:$PATH"
-unset CONFIG_SITE
+unset CONFIG_SITE CFLAGS CXXFLAGS LDFLAGS
 export LC_ALL="POSIX"
 
 step_done() { [ -f "$STAMPS/$1.done" ]; }
@@ -230,37 +230,32 @@ build_libstdcxx_pass1() {
             --disable-multilib \
             --disable-nls \
             --disable-libstdcxx-pch \
-            --with-gxx-include-dir="/tools/$CRUOR_TRIPLET/include/c++/16.2.0"
+            --with-gxx-include-dir="/usr/include/c++/16.2.0"
         make -j"$BUILD_JOBS"
         make DESTDIR="$LFS" install
     )
+    mkdir -p "$TOOLS/$CRUOR_TRIPLET/include/c++"
+    ln -sfn "$LFS/usr/include/c++/16.2.0" "$TOOLS/$CRUOR_TRIPLET/include/c++/16.2.0"
     find "$LFS/usr/lib" -name 'libstdc++*.la' -o -name 'libsupc++*.la' | xargs -r rm -f
-    rm -rf "$WORK/libstdcxx-p1"
+
+    # Проверка C++ кросс-компиляции с sysroot
+    local test_cpp="$WORK/sanity.cpp"
+    local test_bin="$WORK/sanity_cpp.out"
+    printf '#include <vector>\nint main() { std::vector<int> v{1}; return (int)v.size() - 1; }\n' > "$test_cpp"
+    "$TOOLS/bin/${CRUOR_TRIPLET}-g++" "$test_cpp" -o "$test_bin"
+    readelf -l "$test_bin" | grep -F 'ld-linux-x86-64.so.2'
+    rm -rf "$WORK/libstdcxx-p1" "$test_cpp" "$test_bin"
 }
 
-build_stage1_autotools() {
-    local pkg="$1" archive="$2" subdir="$3"
-    shift 3
-    local src
-    src="$(extract_clean "$archive" "$WORK/$pkg")"
-    (
-        cd "$src/$subdir"
-        ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$("$src/build-aux/config.guess" 2>/dev/null || "$src/config.guess")" "$@"
-        make -j"$BUILD_JOBS"
-        make DESTDIR="$LFS" install
-    )
-    rm -rf "$WORK/$pkg"
-}
-
-build_stage1_tools() {
-    local guess
-    # m4
+build_stage1_m4() {
     local src
     src="$(extract_clean m4-1.4.21.tar.xz "$WORK/m4")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/m4"
+}
 
-    # ncurses (сначала хостовый tic)
+build_stage1_ncurses() {
+    local src
     src="$(extract_clean ncurses-6.6.tar.gz "$WORK/ncurses")"
     (
         cd "$src"
@@ -275,8 +270,10 @@ build_stage1_tools() {
         sed -e 's/^#if.*XOPEN.*$/#if 1/' -i "$LFS/usr/include/curses.h"
     )
     rm -rf "$WORK/ncurses"
+}
 
-    # bash
+build_stage1_bash() {
+    local src
     src="$(extract_clean bash-5.3.tar.gz "$WORK/bash")"
     (
         cd "$src"
@@ -286,8 +283,10 @@ build_stage1_tools() {
         ln -sf bash "$LFS/usr/bin/sh"
     )
     rm -rf "$WORK/bash"
+}
 
-    # coreutils
+build_stage1_coreutils() {
+    local src
     src="$(extract_clean coreutils-9.12.tar.xz "$WORK/coreutils")"
     (
         cd "$src"
@@ -297,13 +296,17 @@ build_stage1_tools() {
         make DESTDIR="$LFS" install
     )
     rm -rf "$WORK/coreutils"
+}
 
-    # diffutils
+build_stage1_diffutils() {
+    local src
     src="$(extract_clean diffutils-3.12.tar.xz "$WORK/diffutils")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/diffutils"
+}
 
-    # file (сначала хостовый file)
+build_stage1_file() {
+    local src
     src="$(extract_clean file-5.48.tar.gz "$WORK/file")"
     (
         cd "$src"
@@ -314,48 +317,80 @@ build_stage1_tools() {
         rm -f "$LFS/usr/lib/libmagic.la"
     )
     rm -rf "$WORK/file"
+}
 
-    # findutils
+build_stage1_findutils() {
+    local src
     src="$(extract_clean findutils-4.11.0.tar.xz "$WORK/findutils")"
     (cd "$src" && ./configure --prefix=/usr --localstatedir=/var/lib/locate --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/findutils"
+}
 
-    # gawk
+build_stage1_gawk() {
+    local src
     src="$(extract_clean gawk-5.4.2.tar.xz "$WORK/gawk")"
     (cd "$src" && sed -i 's/extras//' Makefile.in && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/gawk"
+}
 
-    # grep, gzip, make, patch, sed, tar, xz
+build_stage1_grep() {
+    local src
     src="$(extract_clean grep-3.12.tar.xz "$WORK/grep")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/grep"
+}
 
+build_stage1_gzip() {
+    local src
     src="$(extract_clean gzip-1.15.tar.xz "$WORK/gzip")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/gzip"
+}
 
+build_stage1_make() {
+    local src
     src="$(extract_clean make-4.4.1.tar.gz "$WORK/make")"
-    (cd "$src" && ./configure --prefix=/usr --without-guile --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
+    (cd "$src" && CFLAGS="-O2 -std=gnu17" ./configure --prefix=/usr --without-guile --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/make"
+}
 
+build_stage1_patch() {
+    local src
     src="$(extract_clean patch-2.8.1.tar.xz "$WORK/patch")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/patch"
+}
 
+build_stage1_sed() {
+    local src
     src="$(extract_clean sed-4.10.tar.xz "$WORK/sed")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/sed"
+}
 
+build_stage1_tar() {
+    local src
     src="$(extract_clean tar-1.35.tar.xz "$WORK/tar")"
-    (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
+    (cd "$src" && CFLAGS="-O2 -std=gnu17" ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/tar"
+}
 
+build_stage1_xz() {
+    local src
     src="$(extract_clean xz-5.8.5.tar.xz "$WORK/xz")"
     (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" --disable-static --docdir=/usr/share/doc/xz && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install && rm -f "$LFS/usr/lib/liblzma.la")
     rm -rf "$WORK/xz"
+}
 
+build_stage1_zstd() {
+    local src
     src="$(extract_clean zstd-1.6.0.tar.gz "$WORK/zstd")"
-    (cd "$src" && make -j"$BUILD_JOBS" CC="${CRUOR_TRIPLET}-gcc" AR="${CRUOR_TRIPLET}-ar" RANLIB="${CRUOR_TRIPLET}-ranlib" PREFIX=/usr && make PREFIX=/usr DESTDIR="$LFS" install && rm -f "$LFS/usr/lib/libzstd.a")
+    (
+        cd "$src"
+        make -j"$BUILD_JOBS" CC="${CRUOR_TRIPLET}-gcc" AR="${CRUOR_TRIPLET}-ar" RANLIB="${CRUOR_TRIPLET}-ranlib" PREFIX=/usr
+        make CC="${CRUOR_TRIPLET}-gcc" AR="${CRUOR_TRIPLET}-ar" RANLIB="${CRUOR_TRIPLET}-ranlib" PREFIX=/usr DESTDIR="$LFS" install
+        rm -f "$LFS/usr/lib/libzstd.a"
+    )
     rm -rf "$WORK/zstd"
 }
 
@@ -443,7 +478,22 @@ run_step "02-gcc-p1" build_gcc_pass1
 run_step "03-linux-headers" build_linux_headers
 run_step "04-glibc-p1" build_glibc_pass1
 run_step "05-libstdcxx-p1" build_libstdcxx_pass1
-run_step "06-stage1-tools" build_stage1_tools
+run_step "06a-m4" build_stage1_m4
+run_step "06b-ncurses" build_stage1_ncurses
+run_step "06c-bash" build_stage1_bash
+run_step "06d-coreutils" build_stage1_coreutils
+run_step "06e-diffutils" build_stage1_diffutils
+run_step "06f-file" build_stage1_file
+run_step "06g-findutils" build_stage1_findutils
+run_step "06h-gawk" build_stage1_gawk
+run_step "06i-grep" build_stage1_grep
+run_step "06j-gzip" build_stage1_gzip
+run_step "06k-make" build_stage1_make
+run_step "06l-patch" build_stage1_patch
+run_step "06m-sed" build_stage1_sed
+run_step "06n-tar" build_stage1_tar
+run_step "06o-xz" build_stage1_xz
+run_step "06p-zstd" build_stage1_zstd
 run_step "07-binutils-p2" build_binutils_pass2
 run_step "08-gcc-p2" build_gcc_pass2
 
