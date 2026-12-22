@@ -192,6 +192,8 @@ def inspect_package(archive_path: Path) -> PackageArchive:
                         install_script = extracted.read().decode("utf-8")
                 elif clean_name != ".cruor" and not clean_name.startswith(".cruor/"):
                     validate_relpath(clean_name)
+        while zstd_proc.stdout.read(65536):
+            pass
     finally:
         zstd_proc.stdout.close()
         _, zstd_err = zstd_proc.communicate()
@@ -286,6 +288,8 @@ def extract_payload(archive_path: Path, root: Path) -> None:
                             tmp_path.unlink()
                 else:
                     raise VerificationError(f"Unsupported tar member type for /{raw_name}")
+        while zstd_proc.stdout.read(65536):
+            pass
     finally:
         zstd_proc.stdout.close()
         _, zstd_err = zstd_proc.communicate()

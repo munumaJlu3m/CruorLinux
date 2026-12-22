@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -236,6 +237,23 @@ package() {
         built_repack = build_recipe("binwrap", project_root=proj, libc="glibc")
         self.assertEqual(len(built_repack), 1)
         self.assertEqual(inspect_package(built_repack[0]).pkginfo.pkgtype, "repack")
+
+    def test_large_payload_trailing_tar_padding(self) -> None:
+        """Ensure multi-block archives (>1 MiB) inspect and extract without zstd SIGPIPE."""
+        stage = self.tmp / "bigstage"
+        (stage / "usr" / "share").mkdir(parents=True)
+        for i in range(400):
+            (stage / "usr" / "share" / f"f{i:03d}.bin").write_bytes(os.urandom(4096))
+
+        repo = self.tmp / "repo"
+        arch = pack_package(stage, PkgInfo(name="bigpkg", version="1.0"), repo)
+        inspected = inspect_package(arch)
+        self.assertEqual(len(inspected.files), 402)
+
+        root = self.tmp / "bigroot"
+        db = CruorDB(root)
+        db.install_archive(arch)
+        self.assertEqual(db.verify_package("bigpkg"), [])
 
     def test_cli_passthrough_flags(self) -> None:
         parser = build_parser()
