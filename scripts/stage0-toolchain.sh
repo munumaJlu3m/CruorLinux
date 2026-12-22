@@ -301,7 +301,7 @@ build_stage1_coreutils() {
 build_stage1_diffutils() {
     local src
     src="$(extract_clean diffutils-3.12.tar.xz "$WORK/diffutils")"
-    (cd "$src" && ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
+    (cd "$src" && gl_cv_func_strcasecmp_works=yes ./configure --prefix=/usr --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/diffutils"
 }
 
@@ -322,7 +322,7 @@ build_stage1_file() {
 build_stage1_findutils() {
     local src
     src="$(extract_clean findutils-4.11.0.tar.xz "$WORK/findutils")"
-    (cd "$src" && ./configure --prefix=/usr --localstatedir=/var/lib/locate --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
+    (cd "$src" && gl_cv_func_strcasecmp_works=yes ./configure --prefix=/usr --localstatedir=/var/lib/locate --host="$CRUOR_TRIPLET" --build="$(build-aux/config.guess)" && make -j"$BUILD_JOBS" && make DESTDIR="$LFS" install)
     rm -rf "$WORK/findutils"
 }
 
