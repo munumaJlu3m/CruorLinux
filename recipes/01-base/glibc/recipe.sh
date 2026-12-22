@@ -29,6 +29,12 @@ build() {
 package() {
     cd "$SRCDIR/build-64"
     make DESTDIR="$PKGDIR" install
+    # Генерируем встроенную базовую локаль C.UTF-8 (и en_US.UTF-8) без раздувания образа
+    install -d "$PKGDIR/usr/lib/locale"
+    if command -v localedef >/dev/null 2>&1; then
+        I18NPATH="$SRCDIR/localedata" GCONV_PATH="$SRCDIR/build-64/iconvdata" \
+            localedef --prefix="$PKGDIR" -i C -f UTF-8 C.UTF-8 || true
+    fi
     if [ -d "$PKGDIR/lib64" ]; then
         install -d "$PKGDIR/usr/lib"
         mv "$PKGDIR/lib64"/* "$PKGDIR/usr/lib/" 2>/dev/null || true

@@ -16,7 +16,7 @@ WORK="$CRUOR_BUILD_DIR/stage1b-work-${CRUOR_LIBC}"
 mkdir -p "$CRUOR_WORK_TMP" "$STAMPS" "$WORK"
 
 export PATH="/usr/bin"
-export LC_ALL="C.UTF-8"
+export LC_ALL="C"
 
 extract_clean() {
     local archive="$1" dest="$2"
@@ -66,7 +66,7 @@ b_flex() {
 
 b_bc() {
     local s; s="$(extract_clean bc-7.0.3.tar.gz "$WORK/bc")"
-    (cd "$s" && CC=gcc ./configure.sh --prefix=/usr -G -O3 -H && make -j"$BUILD_JOBS" && make install)
+    (cd "$s" && CC=gcc CFLAGS="${CFLAGS:-} -std=gnu17" ./configure.sh --prefix=/usr -G -O3 -H && make -j"$BUILD_JOBS" && make install)
     rm -rf "$WORK/bc"
 }
 
