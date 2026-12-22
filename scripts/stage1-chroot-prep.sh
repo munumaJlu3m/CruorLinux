@@ -22,7 +22,7 @@ extract_clean() {
     local archive="$1" dest="$2"
     rm -rf "$dest"
     mkdir -p "$dest"
-    tar -xf "$CRUOR_SRC_DIR/$archive" -C "$dest"
+    tar --no-same-owner -xf "$CRUOR_SRC_DIR/$archive" -C "$dest"
     find "$dest" -mindepth 1 -maxdepth 1 -type d | head -n1
 }
 
@@ -96,7 +96,7 @@ b_perl() {
 
 b_libxcrypt() {
     local s; s="$(extract_clean libxcrypt-4.5.2.tar.xz "$WORK/libxcrypt")"
-    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --enable-hashes=strong,glibc --enable-obsolete-api=no --disable-static --disable-failure-tokens && make -j"$BUILD_JOBS" && make install)
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --enable-hashes=strong,glibc --enable-obsolete-api=no --disable-static --disable-failure-tokens --disable-werror && make -j"$BUILD_JOBS" && make install)
     rm -rf "$WORK/libxcrypt"
 }
 
@@ -120,7 +120,7 @@ b_python() {
 
 b_elfutils() {
     local s; s="$(extract_clean elfutils-0.197.tar.bz2 "$WORK/elfutils")"
-    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-debuginfod --enable-libdebuginfod=dummy && make -j"$BUILD_JOBS" -C lib && make -j"$BUILD_JOBS" -C libelf && make -C libelf install && install -Dm644 config/libelf.pc /usr/lib/pkgconfig/libelf.pc && rm -f /usr/lib/libelf.a)
+    (cd "$s" && CFLAGS="${CFLAGS:-} -Wno-error" ./configure --prefix=/usr --libdir=/usr/lib --disable-debuginfod --enable-libdebuginfod=dummy && make -j"$BUILD_JOBS" -C lib && make -j"$BUILD_JOBS" -C libelf && make -C libelf install && install -Dm644 config/libelf.pc /usr/lib/pkgconfig/libelf.pc && rm -f /usr/lib/libelf.a)
     rm -rf "$WORK/elfutils"
 }
 

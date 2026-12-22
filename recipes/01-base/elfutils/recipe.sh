@@ -15,7 +15,7 @@ source="https://sourceware.org/elfutils/ftp/${pkgver}/elfutils-${pkgver}.tar.bz2
 sha256="1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904"
 
 build() {
-    ./configure \
+    CFLAGS="${CFLAGS:-} -Wno-error" ./configure \
         --prefix=/usr \
         --libdir=/usr/lib \
         --disable-debuginfod \
@@ -32,7 +32,7 @@ package() {
 
 build_32() {
     make distclean >/dev/null 2>&1 || true
-    CC="${CC:-gcc} -m32" CFLAGS="$CFLAGS_32" LDFLAGS="$LDFLAGS_COMMON" \
+    CC="${CC:-gcc} -m32" CFLAGS="$CFLAGS_32 -Wno-error" LDFLAGS="$LDFLAGS_COMMON" \
     ./configure \
         --host=i686-cruor-linux-gnu \
         --prefix=/usr \

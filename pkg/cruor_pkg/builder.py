@@ -184,7 +184,7 @@ def _extract_sources(fetched: list[Path], src_root: Path) -> Path:
     for item in fetched:
         name = item.name
         if name.endswith(archive_exts):
-            subprocess.run(["tar", "-xf", str(item), "-C", str(src_root)], check=True)
+            subprocess.run(["tar", "--no-same-owner", "-xf", str(item), "-C", str(src_root)], check=True)
         elif name.endswith(".zip"):
             subprocess.run(["unzip", "-q", "-o", str(item), "-d", str(src_root)], check=True)
         else:
