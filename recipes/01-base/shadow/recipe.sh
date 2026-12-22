@@ -22,6 +22,7 @@ build() {
         --disable-static \
         --disable-logind \
         --with-group-name-max-length=32 \
+        --without-libbsd \
         --without-libpam
     make -j"$BUILD_JOBS"
 }
