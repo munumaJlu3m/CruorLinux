@@ -20,7 +20,8 @@ build() {
         --enable-hashes=strong,glibc \
         --enable-obsolete-api=no \
         --disable-static \
-        --disable-failure-tokens
+        --disable-failure-tokens \
+        --disable-werror
     make -j"$BUILD_JOBS"
 }
 
@@ -38,7 +39,8 @@ build_32() {
         --enable-hashes=strong,glibc \
         --enable-obsolete-api=no \
         --disable-static \
-        --disable-failure-tokens
+        --disable-failure-tokens \
+        --disable-werror
     make -j"$BUILD_JOBS"
 }
 
