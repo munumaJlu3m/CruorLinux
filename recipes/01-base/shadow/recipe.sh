@@ -20,6 +20,7 @@ build() {
         --sbindir=/usr/bin \
         --sysconfdir=/etc \
         --disable-static \
+        --disable-logind \
         --with-group-name-max-length=32 \
         --without-libpam
     make -j"$BUILD_JOBS"
