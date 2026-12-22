@@ -26,6 +26,7 @@ PACKAGES=(
     linux-headers
     glibc
     zlib-ng
+    bzip2
     zstd
     xz
     libxcrypt
@@ -71,7 +72,7 @@ for pkg in "${PACKAGES[@]}"; do
     "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg build --no-32bit "$pkg"
     # Нативные базовые библиотеки делаем доступными для последующих рецептов в этом же chroot
     case "$pkg" in
-        eudev|kmod|openssl|zlib-ng|zstd|xz|libxcrypt|libcap|util-linux|ncurses|readline|expat|libffi)
+        eudev|kmod|openssl|zlib-ng|bzip2|zstd|xz|libxcrypt|libcap|util-linux|ncurses|readline|expat|libffi)
             pkg_file="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["packages"][sys.argv[2]]["filename"])' "$CRUOR_REPO_DIR/INDEX.json" "$pkg")"
             "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg install --root / --nodeps --force \
                 "$CRUOR_REPO_DIR/$pkg_file" >/dev/null

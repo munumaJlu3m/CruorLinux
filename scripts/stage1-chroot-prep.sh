@@ -118,6 +118,24 @@ b_python() {
     rm -rf "$WORK/python"
 }
 
+b_bzip2() {
+    local s; s="$(extract_clean bzip2-1.0.8.tar.gz "$WORK/bzip2")"
+    (
+        cd "$s"
+        make -f Makefile-libbz2_so -j"$BUILD_JOBS" CFLAGS="${CFLAGS:-} -fPIC -D_FILE_OFFSET_BITS=64"
+        make clean
+        make -j"$BUILD_JOBS" CFLAGS="${CFLAGS:-} -D_FILE_OFFSET_BITS=64" bzip2 bzip2recover
+        install -Dm755 bzip2-shared /usr/bin/bzip2
+        ln -sfn bzip2 /usr/bin/bunzip2
+        ln -sfn bzip2 /usr/bin/bzcat
+        install -Dm755 libbz2.so.1.0.8 /usr/lib/libbz2.so.1.0.8
+        ln -sfn libbz2.so.1.0.8 /usr/lib/libbz2.so.1.0
+        ln -sfn libbz2.so.1.0 /usr/lib/libbz2.so
+        install -Dm644 bzlib.h /usr/include/bzlib.h
+    )
+    rm -rf "$WORK/bzip2"
+}
+
 b_elfutils() {
     local s; s="$(extract_clean elfutils-0.197.tar.bz2 "$WORK/elfutils")"
     (cd "$s" && CFLAGS="${CFLAGS:-} -Wno-error" ./configure --prefix=/usr --libdir=/usr/lib --disable-debuginfod --enable-libdebuginfod=dummy && make -j"$BUILD_JOBS" -C lib && make -j"$BUILD_JOBS" -C libelf && make -C libelf install && install -Dm644 config/libelf.pc /usr/lib/pkgconfig/libelf.pc && rm -f /usr/lib/libelf.a)
@@ -161,6 +179,7 @@ step 10-libxcrypt b_libxcrypt
 step 11-openssl b_openssl
 step 12-readline b_readline
 step 13-python b_python
+step 13a-bzip2 b_bzip2
 step 14-elfutils b_elfutils
 step 15-texinfo b_texinfo
 step 16-gettext b_gettext
