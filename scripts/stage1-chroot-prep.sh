@@ -66,7 +66,7 @@ b_flex() {
 
 b_bc() {
     local s; s="$(extract_clean bc-7.0.3.tar.gz "$WORK/bc")"
-    (cd "$s" && CC=gcc ./configure.sh --prefix=/usr -G -O3 -r && make -j"$BUILD_JOBS" && make install)
+    (cd "$s" && CC=gcc ./configure.sh --prefix=/usr -G -O3 -H && make -j"$BUILD_JOBS" && make install)
     rm -rf "$WORK/bc"
 }
 
@@ -156,8 +156,8 @@ step 05-bc b_bc
 step 06-gperf b_gperf
 step 07-libffi b_libffi
 step 08-expat b_expat
-step 09-libxcrypt b_libxcrypt
-step 10-perl b_perl
+step 09-perl b_perl
+step 10-libxcrypt b_libxcrypt
 step 11-openssl b_openssl
 step 12-readline b_readline
 step 13-python b_python

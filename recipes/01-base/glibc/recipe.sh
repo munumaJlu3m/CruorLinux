@@ -29,6 +29,11 @@ build() {
 package() {
     cd "$SRCDIR/build-64"
     make DESTDIR="$PKGDIR" install
+    if [ -d "$PKGDIR/lib64" ]; then
+        install -d "$PKGDIR/usr/lib"
+        mv "$PKGDIR/lib64"/* "$PKGDIR/usr/lib/" 2>/dev/null || true
+        rmdir "$PKGDIR/lib64" 2>/dev/null || true
+    fi
     sed '/RTLDLIST=/s@/usr@@g' -i "$PKGDIR/usr/bin/ldd" || true
     rm -f "$PKGDIR/etc/ld.so.cache"
 }
