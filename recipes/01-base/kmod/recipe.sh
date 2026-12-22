@@ -27,6 +27,7 @@ build() {
 
 package() {
     make DESTDIR="$PKGDIR" install
+    rm -rf "$PKGDIR/usr/sbin"
     install -d "$PKGDIR/usr/bin"
     for tool in depmod insmod lsmod modinfo modprobe rmmod; do
         ln -sfn kmod "$PKGDIR/usr/bin/$tool"
