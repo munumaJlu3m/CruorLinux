@@ -264,6 +264,43 @@ package() {
         self.assertEqual(args.cmd, "stage0")
         self.assertEqual(unknown, ["--until", "04-glibc-p1"])
 
+    def test_remote_http_repo_install_and_tamper_rejection(self) -> None:
+        import http.server
+        import threading
+
+        repo = self.tmp / "http_repo"
+        root = self.tmp / "http_root"
+        st = self.tmp / "s-net"
+        (st / "usr" / "bin").mkdir(parents=True)
+        (st / "usr" / "bin" / "nettool").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        (st / "usr" / "bin" / "nettool").chmod(0o755)
+        arch = pack_package(st, PkgInfo(name="nettool", version="1.0", depends=[]), repo)
+        build_index(repo)
+
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(repo), **kwargs)
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            url = f"http://127.0.0.1:{port}"
+            installed = install_packages(["nettool"], root, url)
+            self.assertEqual([p.name for p in installed], ["nettool"])
+            self.assertEqual(CruorDB(root).verify_package("nettool"), [])
+
+            # Tamper archive on server without updating INDEX.json -> SHA-256 rejection
+            arch.write_bytes(b"corrupted")
+            with self.assertRaises(VerificationError):
+                install_packages(["nettool"], self.tmp / "bad_root", url)
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

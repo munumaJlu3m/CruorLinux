@@ -68,8 +68,8 @@ rm -f "$OUT_IMG"
 truncate -s "${DISK_SIZE_MB}M" "$OUT_IMG"
 sgdisk --zap-all "$OUT_IMG" >/dev/null
 sgdisk \
-    -n "1:${ESP_START_SEC}:+$((ESP_SECTORS - 1))" -t 1:ef00 -c 1:"CRUOR_EFI" -u "1:${EFI_UUID}" \
-    -n "2:${ROOT_START_SEC}:+$((ROOT_SECTORS - 1))" -t 2:8300 -c 2:"CRUOR_ROOT" -u "2:${ROOT_UUID}" \
+    -n "1:${ESP_START_SEC}:+${ESP_SECTORS}" -t 1:ef00 -c 1:"CRUOR_EFI" -u "1:${EFI_UUID}" \
+    -n "2:${ROOT_START_SEC}:+${ROOT_SECTORS}" -t 2:8300 -c 2:"CRUOR_ROOT" -u "2:${ROOT_UUID}" \
     "$OUT_IMG" >/dev/null
 
 # 1. Собираем FAT32 ESP-раздел без root
@@ -84,14 +84,16 @@ sed -e "s/__ROOT_PARTUUID__/${ROOT_UUID}/g" \
 mmd -i "$ESP_IMG" ::/EFI ::/EFI/BOOT
 mcopy -i "$ESP_IMG" "$LIMINE_EFI" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$ESP_IMG" "$LIMINE_CONF" ::/limine.conf
-mcopy -i "$ESP_IMG" "$ROOTFS/boot/vmlinuz-cruor" ::/vmlinuz-cruor
+for bf in "$ROOTFS"/boot/*; do
+    [ -e "$bf" ] && mcopy -i "$ESP_IMG" "$bf" "::/$(basename "$bf")"
+done
 
 # 2. Собираем Btrfs-раздел с subvolumes @, @home, @snapshots без mount -o loop
 BTRFS_STAGE="$WORK/btrfs-stage"
 mkdir -p "$BTRFS_STAGE/@" "$BTRFS_STAGE/@home" "$BTRFS_STAGE/@snapshots"
 cp -a "$ROOTFS"/. "$BTRFS_STAGE/@/"
 mkdir -p "$BTRFS_STAGE/@/.snapshots" "$BTRFS_STAGE/@/home" "$BTRFS_STAGE/@/boot"
-rm -f "$BTRFS_STAGE/@/boot/vmlinuz-cruor"
+rm -rf "$BTRFS_STAGE/@/boot"/*
 
 # Копируем системный overlay поверх rootfs и подставляем реальные PARTUUID
 cp -a "$CRUOR_ROOT/overlay"/. "$BTRFS_STAGE/@/"

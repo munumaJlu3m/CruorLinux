@@ -1,9 +1,21 @@
 #!/bin/sh
-# Ручное управление Btrfs-снапшотами перед обновлениями CruorLinux
+# Ручное управление Btrfs-снапшотами и точками отката Limine в CruorLinux
 set -eu
 
 SNAP_DIR="/.snapshots"
 CMD="${1:-list}"
+
+_root_btrfs_dev() {
+    local src
+    src="$(findmnt -no SOURCE /)"
+    printf '%s\n' "${src%%\[*}"
+}
+
+_root_partuuid() {
+    local dev
+    dev="$(_root_btrfs_dev)"
+    blkid -s PARTUUID -o value "$dev" 2>/dev/null || true
+}
 
 case "$CMD" in
     create)
@@ -23,8 +35,52 @@ case "$CMD" in
         label="${2:?Usage: cruor-snap delete <name>}"
         btrfs subvolume delete "$SNAP_DIR/$label"
         ;;
+    boot-entry)
+        label="${2:?Usage: cruor-snap boot-entry <name>}"
+        if [ ! -d "$SNAP_DIR/$label" ]; then
+            echo "ERROR: snapshot not found: $SNAP_DIR/$label" >&2
+            exit 1
+        fi
+        boot_label="boot-$label"
+        rm_target="$SNAP_DIR/$boot_label"
+        if [ -d "$rm_target" ]; then
+            btrfs subvolume delete "$rm_target"
+        fi
+        btrfs subvolume snapshot "$SNAP_DIR/$label" "$rm_target"
+        sed -i "s|subvol=@,|subvol=@snapshots/${boot_label},|g; s|subvol=@ |subvol=@snapshots/${boot_label} |g" "$rm_target/etc/fstab"
+        puuid="$(_root_partuuid)"
+        if [ -n "$puuid" ] && [ -w /boot/limine.conf ]; then
+            if ! grep -qF "/CruorLinux (Snapshot: $label)" /boot/limine.conf; then
+                cat >> /boot/limine.conf <<EOF
+
+/CruorLinux (Snapshot: $label)
+    protocol: linux
+    path: boot():/vmlinuz-cruor
+    cmdline: root=PARTUUID=${puuid} rootfstype=btrfs rootflags=subvol=@snapshots/${boot_label},compress=zstd:1 init=/usr/bin/runit-init console=tty0 console=ttyS0,115200
+EOF
+            fi
+        fi
+        echo "Bootable snapshot entry ready: @snapshots/$boot_label"
+        ;;
+    rollback)
+        label="${2:?Usage: cruor-snap rollback <name>}"
+        dev="$(_root_btrfs_dev)"
+        mnt="/run/cruor-snap-root"
+        mkdir -p "$mnt"
+        mount -o subvolid=5 "$dev" "$mnt"
+        cleanup() { umount "$mnt" 2>/dev/null || true; }
+        trap cleanup EXIT
+        if [ ! -d "$mnt/@snapshots/$label" ]; then
+            echo "ERROR: snapshot not found: @snapshots/$label" >&2
+            exit 1
+        fi
+        backup="@snapshots/pre-rollback-$(date -u +%Y%m%d-%H%M%S)"
+        mv "$mnt/@" "$mnt/$backup"
+        btrfs subvolume snapshot "$mnt/@snapshots/$label" "$mnt/@"
+        echo "Rolled back @ to @snapshots/$label (previous @ saved as $backup). Reboot to apply."
+        ;;
     *)
-        echo "Usage: cruor-snap {create [name]|list|delete <name>}" >&2
+        echo "Usage: cruor-snap {create [name]|list|delete <name>|boot-entry <name>|rollback <name>}" >&2
         exit 2
         ;;
 esac

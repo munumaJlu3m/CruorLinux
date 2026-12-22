@@ -18,8 +18,8 @@ build() {
         --sbindir=/usr/bin \
         --sysconfdir=/etc \
         --dbdir=/var/lib/dhcpcd \
-        --runstatedir=/run/dhcpcd \
-        --privsepuser=nobody
+        --runstatedir=/run \
+        --privsepuser=dhcpcd
     make -j"$BUILD_JOBS"
 }
 

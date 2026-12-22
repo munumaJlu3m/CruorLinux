@@ -15,6 +15,7 @@ sha256="a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210"
 build() {
     FORCE_UNSAFE_CONFIGURE=1 ./configure \
         --prefix=/usr \
+        --enable-install-program=hostname \
         --enable-no-install-program=kill,uptime
     make -j"$BUILD_JOBS"
 }

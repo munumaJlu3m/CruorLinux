@@ -1,0 +1,5 @@
+#!/bin/sh
+install -d -m 0755 /run/dbus /var/lib/dbus
+/usr/bin/dbus-uuidgen --ensure=/etc/machine-id
+[ -f /var/lib/dbus/machine-id ] || ln -sf /etc/machine-id /var/lib/dbus/machine-id
+exec /usr/bin/dbus-daemon --system --nofork --nopidfile

@@ -26,4 +26,6 @@ build() {
 package() {
     make DESTDIR="$PKGDIR" install
     ln -sfn python3 "$PKGDIR/usr/bin/python"
+    find "$PKGDIR/usr/lib" -type d -name '__pycache__' -exec rm -rf {} +
+    LD_LIBRARY_PATH="$PKGDIR/usr/lib" "$PKGDIR/usr/bin/python3" -m compileall -f -q -s "$PKGDIR" --invalidation-mode=checked-hash "$PKGDIR/usr/lib"
 }

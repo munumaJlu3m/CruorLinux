@@ -26,10 +26,12 @@ PACKAGES=(
     iana-etc
     linux-headers
     glibc
+    gcc-libs
     zlib-ng
     bzip2
     zstd
     xz
+    elfutils
     libxcrypt
     openssl
     ca-certificates

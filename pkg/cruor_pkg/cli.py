@@ -91,6 +91,33 @@ def _cmd_pkg_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_repo_source(args_repo: str, root_path: Path, libc: str, arch: str) -> str | Path:
+    """Resolve explicit CLI --repo, CRUOR_REPO env, /etc/cruor-pkg.conf, or host repo dir."""
+    candidate = args_repo.strip() or os.environ.get("CRUOR_REPO", "").strip()
+    if not candidate:
+        conf = root_path / "etc" / "cruor-pkg.conf"
+        if conf.is_file():
+            for line in conf.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                key, val = stripped.split("=", 1)
+                if key.strip() in {"CRUOR_REPO", "REPO"} and val.strip():
+                    candidate = val.strip().strip('"').strip("'")
+                    break
+    if candidate:
+        if candidate.startswith(("http://", "https://")):
+            return candidate.rstrip("/")
+        return Path(candidate).resolve()
+    try:
+        proj = find_project_root()
+    except FileNotFoundError as exc:
+        raise CruorPkgError(
+            "No repository configured (pass --repo <url-or-dir>, set CRUOR_REPO, or edit /etc/cruor-pkg.conf)"
+        ) from exc
+    return _default_repo_dir(proj, libc, arch)
+
+
 def _cmd_pkg_install(args: argparse.Namespace) -> int:
     root_path = Path(args.root).resolve()
     target = args.target
@@ -100,10 +127,9 @@ def _cmd_pkg_install(args: argparse.Namespace) -> int:
         print(f"INSTALLED {info.name} {info.full_version} ({info.libc})")
         return 0
 
-    proj = find_project_root()
-    repo_dir = Path(args.repo).resolve() if args.repo else _default_repo_dir(proj, args.libc, args.arch)
+    repo_source = _resolve_repo_source(args.repo, root_path, args.libc, args.arch)
     targets = [target, *args.extra_targets]
-    installed = install_packages(targets, root_path, repo_dir, force=args.force)
+    installed = install_packages(targets, root_path, repo_source, force=args.force)
     for info in installed:
         print(f"INSTALLED {info.name} {info.full_version} ({info.libc})")
     return 0

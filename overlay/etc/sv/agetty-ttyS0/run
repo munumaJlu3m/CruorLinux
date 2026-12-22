@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/bin/agetty -L ttyS0 115200 vt100
+exec /usr/bin/setsid -w /usr/bin/agetty -L ttyS0 115200 vt100

@@ -16,6 +16,7 @@ package() {
     install -d "$PKGDIR/usr/lib/cruor-pkg" "$PKGDIR/usr/bin"
     cp -a "$CRUOR_ROOT/pkg/cruor_pkg" "$PKGDIR/usr/lib/cruor-pkg/"
     find "$PKGDIR" -type d -name '__pycache__' -exec rm -rf {} +
+    python3 -m compileall -f -q -s "$PKGDIR" --invalidation-mode=checked-hash "$PKGDIR/usr/lib/cruor-pkg"
     cat > "$PKGDIR/usr/bin/cruor-pkg" <<'EOF'
 #!/bin/sh
 export PYTHONPATH="/usr/lib/cruor-pkg${PYTHONPATH:+:$PYTHONPATH}"

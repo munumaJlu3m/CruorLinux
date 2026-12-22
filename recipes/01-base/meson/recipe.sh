@@ -17,5 +17,6 @@ package() {
     pyver="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
     install -d "$PKGDIR/usr/lib/python${pyver}/site-packages" "$PKGDIR/usr/bin"
     cp -a mesonbuild "$PKGDIR/usr/lib/python${pyver}/site-packages/"
+    python3 -m compileall -f -q -s "$PKGDIR" --invalidation-mode=checked-hash "$PKGDIR/usr/lib/python${pyver}/site-packages/mesonbuild"
     install -Dm755 meson.py "$PKGDIR/usr/bin/meson"
 }

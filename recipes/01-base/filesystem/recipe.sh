@@ -12,7 +12,8 @@ sha256=""
 
 package() {
     install -d "$PKGDIR"/{etc,var,usr/{bin,lib,include,share,libexec},boot,dev,home,mnt,opt,proc,root,run,srv,sys,tmp}
-    install -d "$PKGDIR/var"/{db/cruor/installed,lib,log,service,tmp}
+    install -d "$PKGDIR/var"/{db/cruor/installed,empty,lib,log,service,tmp}
+    chmod 0755 "$PKGDIR/var/empty"
     chmod 0750 "$PKGDIR/root"
     chmod 1777 "$PKGDIR/tmp" "$PKGDIR/var/tmp"
 
@@ -55,6 +56,8 @@ EOF
 
     cat > "$PKGDIR/etc/passwd" <<'EOF'
 root:x:0:0:root:/root:/bin/bash
+dhcpcd:x:52:52:dhcpcd privsep:/var/empty:/bin/false
+dbus:x:81:81:System message bus:/:/bin/false
 nobody:x:65534:65534:Unprivileged User:/dev/null:/bin/false
 EOF
 
@@ -76,6 +79,18 @@ cdrom:x:15:
 input:x:24:
 render:x:26:
 seat:x:27:
+clock:x:28:
+kvm:x:29:
+sgx:x:30:
+dhcpcd:x:52:
+dbus:x:81:
+wheel:x:998:
+users:x:985:
 nogroup:x:65534:
+EOF
+
+    cat > "$PKGDIR/etc/cruor-pkg.conf" <<'EOF'
+# Default repository URL or local directory for cruor-pkg
+# Example for QEMU slirp networking: CRUOR_REPO=http://10.0.2.2:8765
 EOF
 }

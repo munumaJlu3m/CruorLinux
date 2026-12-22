@@ -1,2 +1,2 @@
 #!/bin/sh
-exec /usr/bin/agetty --noclear tty1 38400 linux
+exec /usr/bin/setsid -w /usr/bin/agetty --noclear tty1 38400 linux
