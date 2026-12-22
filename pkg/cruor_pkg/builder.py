@@ -19,10 +19,18 @@ def _split_words(val: str) -> list[str]:
 
 
 def find_project_root(start: Path | None = None) -> Path:
-    cur = (start or Path.cwd()).resolve()
-    for candidate in (cur, *cur.parents):
-        if (candidate / "profiles" / "common.env").is_file() and (candidate / "cruor").is_file():
-            return candidate
+    candidates: list[Path] = []
+    if start is not None:
+        candidates.append(start.resolve())
+    if env_root := os.environ.get("CRUOR_ROOT"):
+        candidates.append(Path(env_root).resolve())
+    candidates.append(Path.cwd().resolve())
+    candidates.append(Path(__file__).resolve().parents[2])
+
+    for base in candidates:
+        for candidate in (base, *base.parents):
+            if (candidate / "profiles" / "common.env").is_file() and (candidate / "cruor").is_file():
+                return candidate
     raise RecipeError("Could not locate CruorLinux project root (profiles/common.env)")
 
 

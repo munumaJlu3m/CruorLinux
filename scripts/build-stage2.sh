@@ -11,6 +11,7 @@ if [ ! -d "/cruor/profiles" ]; then
 fi
 
 CRUOR_ROOT="/cruor"
+cd "$CRUOR_ROOT"
 source "$CRUOR_ROOT/profiles/common.env"
 source "$CRUOR_ROOT/profiles/${CRUOR_LIBC:-glibc}-${CRUOR_ARCH:-x86_64}.env"
 

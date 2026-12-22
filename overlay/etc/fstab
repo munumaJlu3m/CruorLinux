@@ -2,4 +2,4 @@
 PARTUUID=__ROOT_PARTUUID__  /            btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@           0 0
 PARTUUID=__ROOT_PARTUUID__  /home        btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@home       0 0
 PARTUUID=__ROOT_PARTUUID__  /.snapshots  btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@snapshots  0 0
-PARTUUID=__EFI_PARTUUID__   /boot        vfat   rw,relatime,fmask=0022,dmask=0022,codepage=437,iocharset=ascii,shortname=mixed,utf8 0 2
+PARTUUID=__EFI_PARTUUID__   /boot        vfat   rw,relatime,fmask=0022,dmask=0022,codepage=437,shortname=mixed,utf8 0 2
