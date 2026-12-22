@@ -35,6 +35,7 @@ step() {
     fi
     echo "[stage1b] >>> Building $name in clean chroot..."
     "$@"
+    ldconfig || true
     touch "$STAMPS/$name.done"
     echo "[stage1b] === DONE: $name ==="
 }
