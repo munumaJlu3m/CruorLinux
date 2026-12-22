@@ -20,8 +20,10 @@ build() {
         --bindir=/usr/bin \
         --sbindir=/usr/bin \
         --libdir=/usr/lib \
+        --with-rootprefix=/usr \
+        --with-rootlibdir=/usr/lib \
         --sysconfdir=/etc \
-        --enable-manpages \
+        --disable-manpages \
         --disable-static
     make -j"$BUILD_JOBS"
 }
