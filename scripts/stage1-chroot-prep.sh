@@ -162,7 +162,7 @@ b_libcap() {
 
 b_util_linux_libs() {
     local s; s="$(extract_clean util-linux-2.42.4.tar.xz "$WORK/util-linux-libs")"
-    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --bindir=/usr/bin --sbindir=/usr/bin --runstatedir=/run --disable-chfn-chsh --disable-login --disable-nologin --disable-su --disable-setpriv --disable-runuser --disable-pylibmount --disable-static --without-python --without-systemd --without-systemdsystemunitdir && make -j"$BUILD_JOBS" && make install)
+    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --bindir=/usr/bin --sbindir=/usr/bin --runstatedir=/run --disable-chfn-chsh --disable-login --disable-nologin --disable-su --disable-setpriv --disable-runuser --disable-pylibmount --disable-static --disable-makeinstall-chown --without-python --without-systemd --without-systemdsystemunitdir && make -j"$BUILD_JOBS" && make install)
     rm -rf "$WORK/util-linux-libs"
 }
 

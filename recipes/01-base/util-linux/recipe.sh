@@ -28,6 +28,7 @@ build() {
         --disable-runuser \
         --disable-pylibmount \
         --disable-static \
+        --disable-makeinstall-chown \
         --without-python \
         --without-systemd \
         --without-systemdsystemunitdir \
