@@ -192,6 +192,7 @@ build() {
 
 package() {
     install -Dm644 built.txt "$PKGDIR/usr/share/hello/built.txt"
+    install -Dm644 built.txt "$PKGDIR/usr/share/info/dir"
 }
 
 build_32() {
@@ -209,6 +210,8 @@ package_32() {
         self.assertEqual(len(built_glibc), 2)
         names_glibc = {inspect_package(p).pkginfo.name for p in built_glibc}
         self.assertEqual(names_glibc, {"hello", "hello-32bit"})
+        main_pkg = [p for p in built_glibc if inspect_package(p).pkginfo.name == "hello"][0]
+        self.assertFalse(any(f.relpath == "usr/share/info/dir" for f in inspect_package(main_pkg).files))
 
         built_musl = build_recipe("hello", project_root=proj, libc="musl")
         self.assertEqual(len(built_musl), 1)

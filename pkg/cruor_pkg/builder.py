@@ -234,6 +234,13 @@ source "$1"
         raise RecipeError(f"Recipe {recipe_path} failed in phase {phase}() (exit {res.returncode})")
 
 
+def _sanitize_stage_dir(stage_dir: Path) -> None:
+    """Remove shared index files like GNU info/dir that collide across packages."""
+    info_dir = stage_dir / "usr" / "share" / "info" / "dir"
+    if info_dir.is_file() or info_dir.is_symlink():
+        info_dir.unlink()
+
+
 def build_recipe(
     target: str,
     *,
@@ -291,6 +298,7 @@ def build_recipe(
     if meta["pkgtype"] != "repack" and meta["has_build"]:
         _run_recipe_phase(recipe_path, "build", run_env, srcdir)
     _run_recipe_phase(recipe_path, "package", run_env, srcdir)
+    _sanitize_stage_dir(stage_64)
 
     deps_raw = meta["depends_musl"] if (libc == "musl" and meta["depends_musl"]) else meta["depends"]
     pkginfo_64 = PkgInfo(
@@ -332,6 +340,7 @@ def build_recipe(
         if meta["has_build_32"]:
             _run_recipe_phase(recipe_path, "build_32", env_32, srcdir)
         _run_recipe_phase(recipe_path, "package_32", env_32, srcdir)
+        _sanitize_stage_dir(stage_32)
 
         deps_32 = _split_words(meta["depends_32"]) or [meta["pkgname"]]
         pkginfo_32 = PkgInfo(
