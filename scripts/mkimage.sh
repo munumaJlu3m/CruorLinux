@@ -6,18 +6,27 @@ source "$CRUOR_ROOT/profiles/common.env"
 source "$CRUOR_ROOT/profiles/${CRUOR_LIBC:-glibc}-${CRUOR_ARCH:-x86_64}.env"
 
 ROOTFS="${CRUOR_ROOTFS_DIR}"
+DESKTOP="no"
 OUT_IMG="${CRUOR_OUT_DIR}/cruor-${CRUOR_LIBC}-${CRUOR_ARCH}.img"
+OUT_SET="no"
 DISK_SIZE_MB=4096
+SIZE_SET="no"
 ESP_SIZE_MB=256
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --desktop) DESKTOP="yes"; shift ;;
         --rootfs) ROOTFS="$2"; shift 2 ;;
-        --out) OUT_IMG="$2"; shift 2 ;;
-        --size-mb) DISK_SIZE_MB="$2"; shift 2 ;;
+        --out) OUT_IMG="$2"; OUT_SET="yes"; shift 2 ;;
+        --size-mb) DISK_SIZE_MB="$2"; SIZE_SET="yes"; shift 2 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
+
+if [ "$DESKTOP" = "yes" ]; then
+    [ "$OUT_SET" = "no" ] && OUT_IMG="${CRUOR_OUT_DIR}/cruor-${CRUOR_LIBC}-${CRUOR_ARCH}-desktop.img"
+    [ "$SIZE_SET" = "no" ] && DISK_SIZE_MB=8192
+fi
 
 for tool in sgdisk mkfs.fat mcopy mmd mkfs.btrfs dd truncate; do
     if ! command -v "$tool" >/dev/null 2>&1; then
@@ -92,11 +101,24 @@ done
 BTRFS_STAGE="$WORK/btrfs-stage"
 mkdir -p "$BTRFS_STAGE/@" "$BTRFS_STAGE/@home" "$BTRFS_STAGE/@snapshots"
 cp -a "$ROOTFS"/. "$BTRFS_STAGE/@/"
+if [ "$DESKTOP" = "yes" ]; then
+    echo "[mkimage] Installing cruor-desktop stack into staging rootfs..."
+    "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg install \
+        --root "$BTRFS_STAGE/@" cruor-desktop >/dev/null
+fi
 mkdir -p "$BTRFS_STAGE/@/.snapshots" "$BTRFS_STAGE/@/home" "$BTRFS_STAGE/@/boot"
 rm -rf "$BTRFS_STAGE/@/boot"/*
 
+# Обеспечиваем актуальный modules.dep даже если rootfs собирался без host depmod
+if command -v depmod >/dev/null 2>&1 && [ -d "$BTRFS_STAGE/@/usr/lib/modules" ]; then
+    for kdir in "$BTRFS_STAGE/@/usr/lib/modules"/*; do
+        [ -d "$kdir" ] && depmod -b "$BTRFS_STAGE/@" "$(basename "$kdir")" 2>/dev/null || true
+    done
+fi
+
 # Копируем системный overlay поверх rootfs и подставляем реальные PARTUUID
 cp -a "$CRUOR_ROOT/overlay"/. "$BTRFS_STAGE/@/"
+sed -i "s|repo-glibc-x86_64|repo-${CRUOR_LIBC}-${CRUOR_ARCH}|g" "$BTRFS_STAGE/@/etc/cruor-pkg.conf" || true
 [ -f "$BTRFS_STAGE/@/etc/shadow" ] && chmod 0600 "$BTRFS_STAGE/@/etc/shadow"
 chmod +x "$BTRFS_STAGE/@/etc/runit"/{1,2,3,ctrlaltdel}
 find "$BTRFS_STAGE/@/etc/sv" -name 'run' -exec chmod +x {} +
@@ -106,7 +128,27 @@ sed -e "s/__ROOT_PARTUUID__/${ROOT_UUID}/g" \
     "$CRUOR_ROOT/overlay/etc/fstab" > "$BTRFS_STAGE/@/etc/fstab"
 
 mkdir -p "$BTRFS_STAGE/@/var/service"
-for svc in agetty-tty1 agetty-ttyS0 dhcpcd; do
+ENABLED_SERVICES=(agetty-tty1 agetty-ttyS0 dhcpcd)
+if [ "$DESKTOP" = "yes" ]; then
+    ENABLED_SERVICES+=(dbus seatd ly)
+    if ! grep -q '^cruor:' "$BTRFS_STAGE/@/etc/passwd"; then
+        echo 'cruor:x:1000:1000:Cruor User:/home/cruor:/bin/bash' >> "$BTRFS_STAGE/@/etc/passwd"
+    fi
+    if ! grep -q '^cruor:' "$BTRFS_STAGE/@/etc/group"; then
+        echo 'cruor:x:1000:' >> "$BTRFS_STAGE/@/etc/group"
+        for grp in audio video input render seat wheel users; do
+            sed -i -E "s/^(${grp}:x:[0-9]+:)(.*)$/\1\2,cruor/; s/:,/:/g" "$BTRFS_STAGE/@/etc/group"
+        done
+    fi
+    if ! grep -q '^cruor:' "$BTRFS_STAGE/@/etc/shadow"; then
+        cruor_hash="$(openssl passwd -6 -salt cruordesk cruor)"
+        echo "cruor:${cruor_hash}:20000:0:99999:7:::" >> "$BTRFS_STAGE/@/etc/shadow"
+        chmod 0600 "$BTRFS_STAGE/@/etc/shadow"
+    fi
+    mkdir -p "$BTRFS_STAGE/@home/cruor"
+    [ -d "$BTRFS_STAGE/@/etc/skel" ] && cp -a "$BTRFS_STAGE/@/etc/skel"/. "$BTRFS_STAGE/@home/cruor/"
+fi
+for svc in "${ENABLED_SERVICES[@]}"; do
     if [ -d "$BTRFS_STAGE/@/etc/sv/$svc" ]; then
         ln -sfn "/etc/sv/$svc" "$BTRFS_STAGE/@/var/service/$svc"
     fi
@@ -141,9 +183,9 @@ else
     ' _ "$BTRFS_STAGE" "$ROOT_IMG"
 fi
 
-# 3. Записываем оба раздела в GPT-образ
-dd if="$ESP_IMG" of="$OUT_IMG" bs=512 seek="$ESP_START_SEC" conv=notrunc status=none
-dd if="$ROOT_IMG" of="$OUT_IMG" bs=512 seek="$ROOT_START_SEC" conv=notrunc status=none
+# 3. Записываем оба раздела в GPT-образ (conv=sparse экономит место на диске хоста)
+dd if="$ESP_IMG" of="$OUT_IMG" bs=512 seek="$ESP_START_SEC" conv=sparse,notrunc status=none
+dd if="$ROOT_IMG" of="$OUT_IMG" bs=512 seek="$ROOT_START_SEC" conv=sparse,notrunc status=none
 
 if command -v limine >/dev/null 2>&1; then
     limine bios-install "$OUT_IMG" >/dev/null 2>&1 || true

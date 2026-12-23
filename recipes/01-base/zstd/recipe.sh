@@ -29,7 +29,7 @@ build_32() {
 }
 
 package_32() {
-    make PREFIX=/usr LIBDIR=/usr/lib32 DESTDIR="$PKGDIR" install-libs install-pc
+    make -C lib PREFIX=/usr LIBDIR=/usr/lib32 DESTDIR="$PKGDIR" install-shared install-pc
     rm -rf "$PKGDIR/usr/include" "$PKGDIR/usr/bin" "$PKGDIR/usr/share"
     rm -f "$PKGDIR/usr/lib32/libzstd.a"
 }

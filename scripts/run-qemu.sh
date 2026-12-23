@@ -6,21 +6,30 @@ source "$CRUOR_ROOT/profiles/common.env"
 source "$CRUOR_ROOT/profiles/${CRUOR_LIBC:-glibc}-${CRUOR_ARCH:-x86_64}.env"
 
 IMG="${CRUOR_OUT_DIR}/cruor-${CRUOR_LIBC}-${CRUOR_ARCH}.img"
+IMG_SET="no"
 MEM="512M"
+MEM_SET="no"
 CPUS="2"
+DESKTOP="no"
 HEADLESS="no"
 MEASURE="no"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --img) IMG="$2"; shift 2 ;;
-        --mem) MEM="$2"; shift 2 ;;
+        --desktop) DESKTOP="yes"; shift ;;
+        --img) IMG="$2"; IMG_SET="yes"; shift 2 ;;
+        --mem) MEM="$2"; MEM_SET="yes"; shift 2 ;;
         --cpus) CPUS="$2"; shift 2 ;;
         --headless) HEADLESS="yes"; shift ;;
         --measure) HEADLESS="yes"; MEASURE="yes"; shift ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
+
+if [ "$DESKTOP" = "yes" ]; then
+    [ "$IMG_SET" = "no" ] && IMG="${CRUOR_OUT_DIR}/cruor-${CRUOR_LIBC}-${CRUOR_ARCH}-desktop.img"
+    [ "$MEM_SET" = "no" ] && MEM="1536M"
+fi
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "ERROR: qemu-system-x86_64 not installed on host (pacman -S qemu-base edk2-ovmf)" >&2
@@ -53,16 +62,26 @@ fi
 
 mkdir -p "$CRUOR_BUILD_DIR/qemu"
 OVMF_VARS="$CRUOR_BUILD_DIR/qemu/OVMF_VARS.fd"
-[ -f "$OVMF_VARS" ] || cp "$OVMF_VARS_SRC" "$OVMF_VARS"
+[ "$DESKTOP" = "yes" ] && OVMF_VARS="$CRUOR_BUILD_DIR/qemu/OVMF_VARS-desktop.fd"
+cp -f "$OVMF_VARS_SRC" "$OVMF_VARS"
 
 ACCEL_ARGS=("-cpu" "max")
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
     ACCEL_ARGS=("-enable-kvm" "-cpu" "host")
 fi
 
-DISPLAY_ARGS=("-device" "virtio-gpu-pci")
+DISPLAY_ARGS=("-vga" "none" "-device" "virtio-gpu-pci")
 if [ "$HEADLESS" = "yes" ]; then
-    DISPLAY_ARGS=("-nographic")
+    if [ "$DESKTOP" = "yes" ]; then
+        DISPLAY_ARGS=("-vga" "none" "-device" "virtio-gpu-pci" "-display" "none" "-serial" "stdio")
+    else
+        DISPLAY_ARGS=("-nographic")
+    fi
+fi
+
+AUDIO_ARGS=()
+if [ "$DESKTOP" = "yes" ]; then
+    AUDIO_ARGS=("-audiodev" "none,id=snd0" "-device" "intel-hda" "-device" "hda-duplex,audiodev=snd0")
 fi
 
 QEMU_CMD=(
@@ -74,7 +93,8 @@ QEMU_CMD=(
     -drive "if=pflash,format=raw,file=$OVMF_VARS"
     -drive "if=virtio,format=raw,file=$IMG"
     -netdev "user,id=net0"
-    -device "virtio-net-pci,netdev=net0"
+    -device "virtio-net-pci,netdev=net0,romfile="
+    "${AUDIO_ARGS[@]}"
     "${DISPLAY_ARGS[@]}"
 )
 

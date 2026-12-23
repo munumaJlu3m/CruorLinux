@@ -7,7 +7,7 @@ arch="x86_64"
 libc_support="glibc musl"
 multilib="yes"
 depends="glibc zlib-ng zstd xz"
-depends_musl="musl zlib-ng zstd xz"
+depends_musl="musl zlib-ng zstd xz argp-standalone musl-fts musl-obstack"
 provides="libelf"
 triggers="ldconfig"
 
@@ -15,11 +15,16 @@ source="https://sourceware.org/elfutils/ftp/${pkgver}/elfutils-${pkgver}.tar.bz2
 sha256="1fdf525f22dcf796d99a99ba3ea00a1f7b1ae5421bc62e8443a708920b99b904"
 
 build() {
+    local extra_libs=()
+    if [ "${CRUOR_LIBC:-glibc}" = "musl" ]; then
+        extra_libs+=(LIBS="-largp -lfts -lobstack")
+    fi
     CFLAGS="${CFLAGS:-} -Wno-error" ./configure \
         --prefix=/usr \
         --libdir=/usr/lib \
         --disable-debuginfod \
-        --enable-libdebuginfod=dummy
+        --enable-libdebuginfod=dummy \
+        "${extra_libs[@]}"
     make -j"$BUILD_JOBS" -C lib
     make -j"$BUILD_JOBS" -C libelf
 }

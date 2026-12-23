@@ -6,7 +6,9 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,9 @@ def load_profile_env(project_root: Path, libc: str = "glibc", arch: str = "x86_6
         "TERM": os.environ.get("TERM", "xterm-256color"),
         "CRUOR_ROOT": str(project_root),
     }
+    for var in ("CC32", "CXX32"):
+        if val := os.environ.get(var):
+            clean_host_env[var] = val
     cmd = [
         "bash",
         "-c",
@@ -147,8 +152,11 @@ def fetch_sources(
         if src == "SKIP":
             continue
         expected = sha256s[idx] if sha256s else "SKIP"
+        custom_name: str | None = None
+        if "::http://" in src or "::https://" in src:
+            custom_name, src = src.split("::", 1)
         if src.startswith(("http://", "https://")):
-            filename = src.rstrip("/").split("/")[-1]
+            filename = custom_name or src.rstrip("/").split("/")[-1]
             dest = src_cache_dir / filename
             if not dest.is_file():
                 tmp = src_cache_dir / f".part-{filename}.{os.getpid()}"
@@ -194,7 +202,26 @@ def _extract_sources(fetched: list[Path], src_root: Path) -> Path:
         if name.endswith(archive_exts):
             subprocess.run(["tar", "--no-same-owner", "-xf", str(item), "-C", str(src_root)], check=True)
         elif name.endswith(".zip"):
-            subprocess.run(["unzip", "-q", "-o", str(item), "-d", str(src_root)], check=True)
+            if shutil.which("unzip"):
+                subprocess.run(["unzip", "-q", "-o", str(item), "-d", str(src_root)], check=True)
+            else:
+                with zipfile.ZipFile(item) as zf:
+                    for info in zf.infolist():
+                        target_path = (src_root / info.filename).resolve()
+                        if not str(target_path).startswith(str(src_root.resolve()) + os.sep) and target_path != src_root.resolve():
+                            raise VerificationError(f"Unsafe zip member path: {info.filename}")
+                        if info.is_dir():
+                            target_path.mkdir(parents=True, exist_ok=True)
+                            continue
+                        target_path.parent.mkdir(parents=True, exist_ok=True)
+                        mode = (info.external_attr >> 16) & 0o177777
+                        if stat.S_ISLNK(mode):
+                            os.symlink(zf.read(info).decode("utf-8"), target_path)
+                        else:
+                            with zf.open(info) as zsrc, open(target_path, "wb") as zdst:
+                                shutil.copyfileobj(zsrc, zdst)
+                            if mode & 0o777:
+                                os.chmod(target_path, mode & 0o777)
         else:
             shutil.copy2(item, src_root / name)
 
@@ -337,12 +364,32 @@ def build_recipe(
 
         env_32 = dict(run_env)
         env_32["PKGDIR"] = str(stage_32)
+        pc_extra = Path(profile_env["CRUOR_BUILD_DIR"]) / "pc32"
+        pc_extra.mkdir(parents=True, exist_ok=True)
+        ws_pc = Path("/usr/lib/pkgconfig/wayland-scanner.pc")
+        if ws_pc.exists():
+            link = pc_extra / "wayland-scanner.pc"
+            link.unlink(missing_ok=True)
+            link.symlink_to(ws_pc)
+        env_32["PKG_CONFIG_PATH"] = f"/usr/share/pkgconfig:{pc_extra}"
+        env_32["PKG_CONFIG_LIBDIR"] = "/usr/lib32/pkgconfig"
         if meta["has_build_32"]:
             _run_recipe_phase(recipe_path, "build_32", env_32, srcdir)
         _run_recipe_phase(recipe_path, "package_32", env_32, srcdir)
         _sanitize_stage_dir(stage_32)
 
-        deps_32 = _split_words(meta["depends_32"]) or [meta["pkgname"]]
+        if meta["depends_32"].strip():
+            deps_32 = _split_words(meta["depends_32"])
+        else:
+            deps_32 = [meta["pkgname"]]
+            for dep in pkginfo_64.depends:
+                try:
+                    dep_recipe = discover_recipe(dep, root)
+                    dep_meta = inspect_recipe(dep_recipe, profile_env)
+                    if dep_meta.get("multilib") == "yes" and dep_meta.get("has_package_32"):
+                        deps_32.append(f"{dep}-32bit")
+                except RecipeError:
+                    pass
         pkginfo_32 = PkgInfo(
             name=f"{meta['pkgname']}-32bit",
             version=meta["pkgver"],
@@ -355,6 +402,9 @@ def build_recipe(
             triggers=_split_words(meta["triggers"]),
         )
         built.append(pack_package(stage_32, pkginfo_32, repo_dir))
+        shutil.rmtree(stage_32, ignore_errors=True)
 
+    shutil.rmtree(work_base, ignore_errors=True)
+    shutil.rmtree(stage_64, ignore_errors=True)
     build_index(repo_dir)
     return built

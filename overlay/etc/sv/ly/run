@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/setsid -w /usr/bin/agetty -nl /usr/bin/ly tty2 38400 linux

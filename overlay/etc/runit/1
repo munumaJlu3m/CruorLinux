@@ -74,3 +74,20 @@ mkdir -p /run/runit
 touch /run/utmp
 chmod 0664 /run/utmp
 rm -f /etc/runit/stopit /etc/runit/reboot
+
+# Кэш шрифтов (если установлен fontconfig и ещё не собран)
+if [ ! -d /var/cache/fontconfig ] && command -v fc-cache >/dev/null 2>&1; then
+    fc-cache -f >/dev/null 2>&1 || true
+fi
+
+# Восстанавливаем владельца домашней директории пользователя cruor при первом старте
+if [ -d /home/cruor ] && id -u cruor >/dev/null 2>&1; then
+    if [ "$(stat -c '%u' /home/cruor)" != "$(id -u cruor)" ]; then
+        chown -R cruor:cruor /home/cruor
+    fi
+fi
+
+# Скрываем шумные info/notice-сообщения ядра поверх tty1/ly (полный лог доступен в dmesg)
+if command -v dmesg >/dev/null 2>&1; then
+    dmesg -n 3 || true
+fi

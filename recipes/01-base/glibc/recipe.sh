@@ -1,12 +1,13 @@
 pkgname="glibc"
 pkgver="2.44"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="GNU C Library"
 pkgtype="source"
 arch="x86_64"
 libc_support="glibc"
-multilib="no"
+multilib="yes"
 depends="filesystem"
+depends_32="glibc"
 triggers="ldconfig"
 
 source="https://mirrors.kernel.org/gnu/glibc/glibc-${pkgver}.tar.xz"
@@ -42,4 +43,47 @@ package() {
     fi
     sed '/RTLDLIST=/s@/usr@@g' -i "$PKGDIR/usr/bin/ldd" || true
     rm -f "$PKGDIR/etc/ld.so.cache"
+}
+
+build_32() {
+    mkdir -p "$SRCDIR/build-32"
+    cd "$SRCDIR/build-32"
+    echo "rootsbindir=/usr/bin" > configparms
+    echo "slibdir=/usr/lib32" >> configparms
+    CC="${CC32:-${CC:-gcc} -m32}" \
+    CXX="${CXX32:-${CXX:-g++} -m32}" \
+    CFLAGS="$CFLAGS_32" \
+    CXXFLAGS="$CFLAGS_32" \
+    ../configure \
+        --prefix=/usr \
+        --host="${CRUOR_TRIPLET_32:-i686-cruor-linux-gnu}" \
+        --build="$("$SRCDIR/scripts/config.guess")" \
+        --libdir=/usr/lib32 \
+        --libexecdir=/usr/lib32 \
+        --disable-werror \
+        --disable-nscd \
+        --enable-kernel=5.4 \
+        --enable-stack-protector=strong \
+        libc_cv_slibdir=/usr/lib32 \
+        libc_cv_rtlddir=/lib
+    make -j"$BUILD_JOBS"
+}
+
+package_32() {
+    cd "$SRCDIR/build-32"
+    local tmp32="$WORKDIR/dest-32"
+    rm -rf "$tmp32"
+    make DESTDIR="$tmp32" install
+
+    install -d "$PKGDIR/usr/lib32" "$PKGDIR/usr/lib" "$PKGDIR/usr/include/gnu"
+    cp -a "$tmp32/usr/lib32"/. "$PKGDIR/usr/lib32/"
+    if [ -d "$tmp32/lib" ]; then
+        cp -a "$tmp32/lib"/* "$PKGDIR/usr/lib32/" 2>/dev/null || true
+    fi
+    if [ -e "$PKGDIR/usr/lib32/ld-linux.so.2" ]; then
+        ln -sfn "../lib32/ld-linux.so.2" "$PKGDIR/usr/lib/ld-linux.so.2"
+    fi
+    cp -a "$tmp32/usr/include/gnu/stubs-32.h" "$PKGDIR/usr/include/gnu/" 2>/dev/null || true
+    cp -a "$tmp32/usr/include/gnu/lib-names-32.h" "$PKGDIR/usr/include/gnu/" 2>/dev/null || true
+    rm -rf "$tmp32"
 }

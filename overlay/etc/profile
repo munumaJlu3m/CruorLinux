@@ -1,5 +1,12 @@
 export PATH="/usr/bin"
+if [ -z "${LANG:-}" ] || [ "$LANG" = "C" ]; then
+    export LANG="C.UTF-8"
+fi
 export PAGER="${PAGER:-less}"
+if [ -d /sys/module/nvidia_drm ]; then
+    export GBM_BACKEND="${GBM_BACKEND:-nvidia-drm}"
+    export __GLX_VENDOR_LIBRARY_NAME="${__GLX_VENDOR_LIBRARY_NAME:-nvidia}"
+fi
 if [ "$(id -u)" -eq 0 ]; then
     export PS1='\u@\h:\w# '
 else

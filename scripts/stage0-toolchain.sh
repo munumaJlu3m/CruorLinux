@@ -5,8 +5,8 @@ CRUOR_ROOT="${CRUOR_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 source "$CRUOR_ROOT/profiles/common.env"
 source "$CRUOR_ROOT/profiles/${CRUOR_LIBC:-glibc}-${CRUOR_ARCH:-x86_64}.env"
 
-if [ "$CRUOR_LIBC" != "glibc" ]; then
-    echo "NOTE: Stage 0 bootstrap currently implements glibc; musl profile bootstrap arrives in Stage 6." >&2
+if [ "$CRUOR_LIBC" != "glibc" ] && [ "$CRUOR_LIBC" != "musl" ]; then
+    echo "ERROR: unsupported CRUOR_LIBC='$CRUOR_LIBC' (expected glibc or musl)" >&2
     exit 1
 fi
 
@@ -107,6 +107,12 @@ EOF
 /usr/lib
 /usr/lib32
 EOF
+    if [ "$CRUOR_LIBC" = "musl" ]; then
+        cat > "$LFS/etc/ld-musl-x86_64.path" <<'EOF'
+/usr/lib
+/usr/local/lib
+EOF
+    fi
 }
 
 build_binutils_pass1() {
@@ -142,10 +148,14 @@ build_gcc_pass1() {
     mkdir -p "$src/build"
     (
         cd "$src/build"
+        local libc_opt=()
+        if [ "$CRUOR_LIBC" = "glibc" ]; then
+            libc_opt+=(--with-glibc-version=2.44)
+        fi
         LDFLAGS="$LDFLAGS_LOWMEM" ../configure \
             --target="$CRUOR_TRIPLET" \
             --prefix="$TOOLS" \
-            --with-glibc-version=2.44 \
+            "${libc_opt[@]}" \
             --with-sysroot="$LFS" \
             --with-newlib \
             --without-headers \
@@ -187,34 +197,65 @@ build_linux_headers() {
     rm -rf "$WORK/linux-hdr"
 }
 
-build_glibc_pass1() {
-    local src
-    src="$(extract_clean glibc-2.44.tar.xz "$WORK/glibc-p1")"
-    mkdir -p "$src/build"
-    (
-        cd "$src/build"
-        echo "rootsbindir=/usr/bin" > configparms
-        ../configure \
-            --prefix=/usr \
-            --host="$CRUOR_TRIPLET" \
-            --build="$("$src/scripts/config.guess")" \
-            --enable-kernel=5.4 \
-            --with-headers="$LFS/usr/include" \
-            --disable-nscd \
-            libc_cv_slibdir=/usr/lib
-        make -j"$BUILD_JOBS"
-        make DESTDIR="$LFS" install
-    )
-    # Гарантируем, что ld.so виден и по /lib64/ld-linux-x86-64.so.2, и в /usr/lib
-    sed '/RTLDLIST=/s@/usr@@g' -i "$LFS/usr/bin/ldd" || true
-
-    # Проверка работоспособности кросс-компилятора и динамического загрузчика
+build_libc_pass1() {
     local test_c="$WORK/sanity.c"
     local test_bin="$WORK/sanity.out"
+    local expected_interp="ld-linux-x86-64.so.2"
+
+    if [ "$CRUOR_LIBC" = "musl" ]; then
+        expected_interp="ld-musl-x86_64.so.1"
+        local src
+        src="$(extract_clean musl-1.2.6.tar.gz "$WORK/musl-p1")"
+        (
+            cd "$src"
+            CROSS_COMPILE="${CRUOR_TRIPLET}-" \
+            ./configure \
+                --prefix=/usr \
+                --syslibdir=/usr/lib \
+                --target="$CRUOR_TRIPLET" \
+                --disable-gcc-wrapper
+            make -j"$BUILD_JOBS"
+            make DESTDIR="$LFS" install
+        )
+        ln -sfn libc.so "$LFS/usr/lib/ld-musl-x86_64.so.1"
+        ln -sfn ../lib/ld-musl-x86_64.so.1 "$LFS/usr/bin/ldd"
+        printf '#!/bin/sh\nexit 0\n' > "$LFS/usr/bin/ldconfig"
+        chmod 0755 "$LFS/usr/bin/ldconfig"
+        cat > "$WORK/__stack_chk_fail_local.c" <<'EOF'
+extern void __stack_chk_fail(void);
+void __stack_chk_fail_local(void) { __stack_chk_fail(); }
+EOF
+        "${CRUOR_TRIPLET}-gcc" -O2 -fPIC -c "$WORK/__stack_chk_fail_local.c" -o "$WORK/__stack_chk_fail_local.o"
+        "${CRUOR_TRIPLET}-ar" rcs "$LFS/usr/lib/libssp_nonshared.a" "$WORK/__stack_chk_fail_local.o"
+        rm -rf "$WORK/musl-p1" "$WORK/__stack_chk_fail_local.c" "$WORK/__stack_chk_fail_local.o"
+    else
+        local src
+        src="$(extract_clean glibc-2.44.tar.xz "$WORK/glibc-p1")"
+        mkdir -p "$src/build"
+        (
+            cd "$src/build"
+            echo "rootsbindir=/usr/bin" > configparms
+            ../configure \
+                --prefix=/usr \
+                --host="$CRUOR_TRIPLET" \
+                --build="$("$src/scripts/config.guess")" \
+                --enable-kernel=5.4 \
+                --with-headers="$LFS/usr/include" \
+                --disable-nscd \
+                libc_cv_slibdir=/usr/lib
+            make -j"$BUILD_JOBS"
+            make DESTDIR="$LFS" install
+        )
+        # Гарантируем, что ld.so виден и по /lib64/ld-linux-x86-64.so.2, и в /usr/lib
+        sed '/RTLDLIST=/s@/usr@@g' -i "$LFS/usr/bin/ldd" || true
+        rm -rf "$WORK/glibc-p1"
+    fi
+
+    # Проверка работоспособности кросс-компилятора и динамического загрузчика
     echo 'int main(void) { return 0; }' > "$test_c"
     "$TOOLS/bin/${CRUOR_TRIPLET}-gcc" "$test_c" -o "$test_bin"
-    readelf -l "$test_bin" | grep -F 'ld-linux-x86-64.so.2'
-    rm -rf "$WORK/glibc-p1" "$test_c" "$test_bin"
+    readelf -l "$test_bin" | grep -F "$expected_interp"
+    rm -f "$test_c" "$test_bin"
 }
 
 build_libstdcxx_pass1() {
@@ -223,6 +264,8 @@ build_libstdcxx_pass1() {
     mkdir -p "$src/build"
     (
         cd "$src/build"
+        local cxx_extra=()
+        [ "$CRUOR_LIBC" = "musl" ] && cxx_extra+=(--disable-symvers)
         ../libstdc++-v3/configure \
             --host="$CRUOR_TRIPLET" \
             --build="$("$src/config.guess")" \
@@ -230,6 +273,7 @@ build_libstdcxx_pass1() {
             --disable-multilib \
             --disable-nls \
             --disable-libstdcxx-pch \
+            "${cxx_extra[@]}" \
             --with-gxx-include-dir="/usr/include/c++/16.2.0"
         make -j"$BUILD_JOBS"
         make DESTDIR="$LFS" install
@@ -241,9 +285,11 @@ build_libstdcxx_pass1() {
     # Проверка C++ кросс-компиляции с sysroot
     local test_cpp="$WORK/sanity.cpp"
     local test_bin="$WORK/sanity_cpp.out"
+    local expected_interp="ld-linux-x86-64.so.2"
+    [ "$CRUOR_LIBC" = "musl" ] && expected_interp="ld-musl-x86_64.so.1"
     printf '#include <vector>\nint main() { std::vector<int> v{1}; return (int)v.size() - 1; }\n' > "$test_cpp"
     "$TOOLS/bin/${CRUOR_TRIPLET}-g++" "$test_cpp" -o "$test_bin"
-    readelf -l "$test_bin" | grep -F 'ld-linux-x86-64.so.2'
+    readelf -l "$test_bin" | grep -F "$expected_interp"
     rm -rf "$WORK/libstdcxx-p1" "$test_cpp" "$test_bin"
 }
 
@@ -434,6 +480,8 @@ build_gcc_pass2() {
     mkdir -p "$src/build"
     (
         cd "$src/build"
+        local p2_extra=()
+        [ "$CRUOR_LIBC" = "musl" ] && p2_extra+=(--disable-symvers --disable-libitm)
         LDFLAGS="$LDFLAGS_LOWMEM" ../configure \
             --build="$("$src/config.guess")" \
             --host="$CRUOR_TRIPLET" \
@@ -451,6 +499,7 @@ build_gcc_pass2() {
             --disable-libsanitizer \
             --disable-libssp \
             --disable-libvtv \
+            "${p2_extra[@]}" \
             --enable-languages=c,c++
         make -j"$BUILD_JOBS"
         make DESTDIR="$LFS" install
@@ -476,7 +525,7 @@ run_step "00-layout" init_rootfs_layout
 run_step "01-binutils-p1" build_binutils_pass1
 run_step "02-gcc-p1" build_gcc_pass1
 run_step "03-linux-headers" build_linux_headers
-run_step "04-glibc-p1" build_glibc_pass1
+run_step "04-glibc-p1" build_libc_pass1
 run_step "05-libstdcxx-p1" build_libstdcxx_pass1
 run_step "06a-m4" build_stage1_m4
 run_step "06b-ncurses" build_stage1_ncurses

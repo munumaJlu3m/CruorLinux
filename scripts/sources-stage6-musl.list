@@ -1,0 +1,5 @@
+# Stage 6 musl edition additional sources
+musl|1.2.6|musl-1.2.6.tar.gz|https://distfiles.alpinelinux.org/distfiles/edge/musl-1.2.6.tar.gz
+argp-standalone|1.4.1|argp-standalone-1.4.1.tar.gz|https://github.com/ericonr/argp-standalone/archive/refs/tags/1.4.1.tar.gz
+musl-fts|1.2.7|musl-fts-1.2.7.tar.gz|https://github.com/void-linux/musl-fts/archive/refs/tags/v1.2.7.tar.gz
+musl-obstack|1.2.3|musl-obstack-1.2.3.tar.gz|https://github.com/void-linux/musl-obstack/archive/refs/tags/v1.2.3.tar.gz

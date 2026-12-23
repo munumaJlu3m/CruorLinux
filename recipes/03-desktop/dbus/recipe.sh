@@ -1,6 +1,6 @@
 pkgname="dbus"
 pkgver="1.16.6"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="Freedesktop message bus system"
 pkgtype="source"
 arch="x86_64"
@@ -33,7 +33,9 @@ build() {
         -Ddbus_user=dbus \
         -Druntime_dir=/run \
         -Dsystem_pid_file=/run/dbus/pid \
-        -Dsystem_socket=/run/dbus/system_bus_socket
+        -Dsystem_socket=/run/dbus/system_bus_socket \
+        -Dsession_socket_dir=/tmp \
+        -Dtest_socket_dir=/tmp
     meson compile -C build -j"$BUILD_JOBS"
 }
 

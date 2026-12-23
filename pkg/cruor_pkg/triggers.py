@@ -41,9 +41,23 @@ def _trigger_depmod(root: Path) -> None:
             )
 
 
+def _trigger_fontcache(root: Path) -> None:
+    if root.resolve() != Path("/"):
+        return
+    fc_cache = shutil.which("fc-cache")
+    if fc_cache:
+        subprocess.run(
+            [fc_cache, "-f"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
 TRIGGER_HANDLERS: dict[str, Callable[[Path], None]] = {
     "ldconfig": _trigger_ldconfig,
     "depmod": _trigger_depmod,
+    "fontcache": _trigger_fontcache,
 }
 
 

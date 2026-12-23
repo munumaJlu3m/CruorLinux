@@ -136,9 +136,89 @@ b_bzip2() {
     rm -rf "$WORK/bzip2"
 }
 
+b_musl_compat() {
+    local s
+    s="$(extract_clean argp-standalone-1.4.1.tar.gz "$WORK/argp")"
+    (
+        cd "$s"
+        cat > config.h <<'EOF'
+#define _GNU_SOURCE 1
+#define HAVE_ALLOCA_H 1
+#define HAVE_ASPRINTF 1
+#define HAVE_DECL_PROGRAM_INVOCATION_NAME 1
+#define HAVE_DECL_PROGRAM_INVOCATION_SHORT_NAME 1
+#define HAVE_FLOCKFILE 1
+#define HAVE_LIMITS_H 1
+#define HAVE_MALLOC_H 1
+#define HAVE_MEMPCPY 1
+#define HAVE_PUTC_UNLOCKED 1
+#define HAVE_STRCHRNUL 1
+#define HAVE_STRDUP 1
+#define HAVE_STRERROR 1
+#define HAVE_STRNDUP 1
+#define HAVE_UNISTD_H 1
+EOF
+        local objs=""
+        for f in argp-ba.c argp-eexst.c argp-fmtstream.c argp-help.c argp-parse.c argp-pv.c argp-pvh.c; do
+            gcc ${CFLAGS:- -O2 -pipe} -fPIC -DHAVE_CONFIG_H -D_GNU_SOURCE -I. -c "$f" -o "${f%.c}.o"
+            objs="$objs ${f%.c}.o"
+        done
+        ar rcs /usr/lib/libargp.a $objs
+        gcc -shared -Wl,-soname,libargp.so.0 -o /usr/lib/libargp.so.0 $objs
+        ln -sfn libargp.so.0 /usr/lib/libargp.so
+        install -Dm644 argp.h /usr/include/argp.h
+    )
+    rm -rf "$WORK/argp"
+
+    s="$(extract_clean musl-fts-1.2.7.tar.gz "$WORK/fts")"
+    (
+        cd "$s"
+        cat > config.h <<'EOF'
+#define HAVE_ASSERT_H 1
+#define HAVE_DIRENT_H 1
+#define HAVE_DIRFD 1
+#define HAVE_ERRNO_H 1
+#define HAVE_FCNTL_H 1
+#define HAVE_STDLIB_H 1
+#define HAVE_STRING_H 1
+#define HAVE_SYS_PARAM_H 1
+#define HAVE_SYS_STAT_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_DECL_MAX 1
+#define HAVE_DECL_UINTMAX_MAX 1
+EOF
+        gcc ${CFLAGS:- -O2 -pipe} -fPIC -DHAVE_CONFIG_H -I. -c fts.c -o fts.o
+        ar rcs /usr/lib/libfts.a fts.o
+        gcc -shared -Wl,-soname,libfts.so.0 -o /usr/lib/libfts.so.0 fts.o
+        ln -sfn libfts.so.0 /usr/lib/libfts.so
+        install -Dm644 fts.h /usr/include/fts.h
+    )
+    rm -rf "$WORK/fts"
+
+    s="$(extract_clean musl-obstack-1.2.3.tar.gz "$WORK/obstack")"
+    (
+        cd "$s"
+        cat > config.h <<'EOF'
+#define HAVE_INTTYPES_H 1
+#define HAVE_STDDEF_H 1
+#define HAVE_STDINT_H 1
+#define HAVE_STDIO_H 1
+EOF
+        gcc ${CFLAGS:- -O2 -pipe} -fPIC -DHAVE_CONFIG_H -I. -c obstack.c -o obstack.o
+        gcc ${CFLAGS:- -O2 -pipe} -fPIC -DHAVE_CONFIG_H -I. -c obstack_printf.c -o obstack_printf.o
+        ar rcs /usr/lib/libobstack.a obstack.o obstack_printf.o
+        gcc -shared -Wl,-soname,libobstack.so.1 -o /usr/lib/libobstack.so.1 obstack.o obstack_printf.o
+        ln -sfn libobstack.so.1 /usr/lib/libobstack.so
+        install -Dm644 obstack.h /usr/include/obstack.h
+    )
+    rm -rf "$WORK/obstack"
+}
+
 b_elfutils() {
     local s; s="$(extract_clean elfutils-0.197.tar.bz2 "$WORK/elfutils")"
-    (cd "$s" && CFLAGS="${CFLAGS:-} -Wno-error" ./configure --prefix=/usr --libdir=/usr/lib --disable-debuginfod --enable-libdebuginfod=dummy && make -j"$BUILD_JOBS" -C lib && make -j"$BUILD_JOBS" -C libelf && make -C libelf install && install -Dm644 config/libelf.pc /usr/lib/pkgconfig/libelf.pc && rm -f /usr/lib/libelf.a)
+    local extra_libs=()
+    [ "$CRUOR_LIBC" = "musl" ] && extra_libs+=(LIBS="-largp -lfts -lobstack")
+    (cd "$s" && CFLAGS="${CFLAGS:-} -Wno-error" ./configure --prefix=/usr --libdir=/usr/lib --disable-debuginfod --enable-libdebuginfod=dummy "${extra_libs[@]}" && make -j"$BUILD_JOBS" -C lib && make -j"$BUILD_JOBS" -C libelf && make -C libelf install && install -Dm644 config/libelf.pc /usr/lib/pkgconfig/libelf.pc && rm -f /usr/lib/libelf.a)
     rm -rf "$WORK/elfutils"
 }
 
@@ -150,7 +230,14 @@ b_texinfo() {
 
 b_gettext() {
     local s; s="$(extract_clean gettext-1.0.tar.xz "$WORK/gettext")"
-    (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static && make -j"$BUILD_JOBS" && make install)
+    if [ "$CRUOR_LIBC" = "musl" ]; then
+        cp -a /usr/include/libintl.h "$WORK/musl-libintl.h.bak"
+        (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-shared --disable-nls --without-included-gettext && make -j"$BUILD_JOBS" && make install)
+        cp -a "$WORK/musl-libintl.h.bak" /usr/include/libintl.h
+        rm -f /usr/lib/libintl* "$WORK/musl-libintl.h.bak"
+    else
+        (cd "$s" && ./configure --prefix=/usr --libdir=/usr/lib --disable-static && make -j"$BUILD_JOBS" && make install)
+    fi
     rm -rf "$WORK/gettext"
 }
 
@@ -180,6 +267,9 @@ step 11-openssl b_openssl
 step 12-readline b_readline
 step 13-python b_python
 step 13a-bzip2 b_bzip2
+if [ "$CRUOR_LIBC" = "musl" ]; then
+    step 13b-musl-compat b_musl_compat
+fi
 step 14-elfutils b_elfutils
 step 15-texinfo b_texinfo
 step 16-gettext b_gettext

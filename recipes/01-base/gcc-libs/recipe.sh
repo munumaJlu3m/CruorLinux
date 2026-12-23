@@ -1,6 +1,6 @@
 pkgname="gcc-libs"
 pkgver="16.2.0"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="GCC runtime shared libraries (libgcc_s, libstdc++)"
 pkgtype="repack"
 arch="x86_64"

@@ -1,0 +1,19 @@
+# Stage 5b runtime, Vulkan/EGL, NVIDIA, Chromium, and Steam sources
+libxcomposite|0.4.7|libXcomposite-0.4.7.tar.xz|https://www.x.org/releases/individual/lib/libXcomposite-0.4.7.tar.xz
+libxdamage|1.1.7|libXdamage-1.1.7.tar.xz|https://www.x.org/releases/individual/lib/libXdamage-1.1.7.tar.xz
+libxtst|1.2.6|libXtst-1.2.6.tar.xz|https://www.x.org/releases/individual/lib/libXtst-1.2.6.tar.xz
+libxscrnsaver|1.2.5|libXScrnSaver-1.2.5.tar.xz|https://www.x.org/releases/individual/lib/libXScrnSaver-1.2.5.tar.xz
+sqlite|3.55.0|sqlite-autoconf-3550000.tar.gz|https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
+nspr|4.41|nspr-4.41.tar.gz|https://ftp.mozilla.org/pub/nspr/releases/v4.41/src/nspr-4.41.tar.gz
+nss|3.135|nss-3.135.tar.gz|https://ftp.mozilla.org/pub/security/nss/releases/NSS_3_135_RTM/src/nss-3.135.tar.gz
+cups|2.4.21|cups-2.4.21-source.tar.gz|https://github.com/OpenPrinting/cups/releases/download/v2.4.21/cups-2.4.21-source.tar.gz
+at-spi2-core|2.62.2|at-spi2-core-2.62.2.tar.xz|https://download.gnome.org/sources/at-spi2-core/2.62/at-spi2-core-2.62.2.tar.xz
+eglexternalplatform|1.2.1|eglexternalplatform-1.2.1.tar.gz|https://github.com/NVIDIA/eglexternalplatform/archive/refs/tags/1.2.1.tar.gz
+egl-wayland|1.1.24|egl-wayland-1.1.24.tar.gz|https://github.com/NVIDIA/egl-wayland/archive/refs/tags/1.1.24.tar.gz
+egl-gbm|1.1.4|egl-gbm-1.1.4.tar.gz|https://github.com/NVIDIA/egl-gbm/archive/refs/tags/1.1.4.tar.gz
+egl-x11|1.0.7|egl-x11-1.0.7.tar.gz|https://github.com/NVIDIA/egl-x11/archive/refs/tags/v1.0.7.tar.gz
+vulkan-tools|1.4.370.0|Vulkan-Tools-1.4.370.0.tar.gz|https://github.com/KhronosGroup/Vulkan-Tools/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz
+nvidia-open|620.85.02|open-gpu-kernel-modules-620.85.02.tar.gz|https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/620.85.02.tar.gz
+nvidia-utils|620.85.02|NVIDIA-Linux-x86_64-620.85.02.run|https://us.download.nvidia.com/XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run
+chromium|1780194|chromium-1780194-linux-x64.zip|https://commondatastorage.googleapis.com/chromium-browser-snapshots/Linux_x64/1780194/chrome-linux.zip
+steam|1.0.0.87|steam_latest.deb|https://repo.steampowered.com/steam/archive/stable/steam_latest.deb
