@@ -15,5 +15,5 @@ egl-x11|1.0.7|egl-x11-1.0.7.tar.gz|https://github.com/NVIDIA/egl-x11/archive/ref
 vulkan-tools|1.4.370.0|Vulkan-Tools-1.4.370.0.tar.gz|https://github.com/KhronosGroup/Vulkan-Tools/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz
 nvidia-open|620.85.02|open-gpu-kernel-modules-620.85.02.tar.gz|https://github.com/NVIDIA/open-gpu-kernel-modules/archive/refs/tags/620.85.02.tar.gz
 nvidia-utils|620.85.02|NVIDIA-Linux-x86_64-620.85.02.run|https://us.download.nvidia.com/XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run
-chromium|1780194|chromium-1780194-linux-x64.zip|https://commondatastorage.googleapis.com/chromium-browser-snapshots/Linux_x64/1780194/chrome-linux.zip
+ungoogled-chromium|159.0.8154.112|ungoogled-chromium-159.0.8154.112-1-x86_64.tar.xz|https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/159.0.8154.112-1/ungoogled-chromium-159.0.8154.112-1-x86_64_linux.tar.xz
 steam|1.0.0.87|steam_latest.deb|https://repo.steampowered.com/steam/archive/stable/steam_latest.deb

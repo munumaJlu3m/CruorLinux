@@ -58,6 +58,7 @@ PACKAGES=(
     kmod
     eudev
     btrfs-progs
+    dosfstools
     shadow
     runit
     dhcpcd

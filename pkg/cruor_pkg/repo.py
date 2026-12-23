@@ -13,6 +13,7 @@ from pathlib import Path
 from .archive import inspect_package, sha256_file
 from .db import CruorDB
 from .models import PkgInfo, VerificationError
+from .repack import is_newer_version
 from .resolver import resolve_install_order
 from .triggers import run_triggers
 
@@ -147,3 +148,30 @@ def install_packages(
         run_triggers(collected_triggers, root.resolve())
 
     return installed_pkgs
+
+
+def upgrade_packages(
+    names: list[str] | None,
+    root: Path,
+    repo_source: str | Path,
+    *,
+    force: bool = False,
+) -> list[PkgInfo]:
+    """Upgrade installed packages from repo_source when newer versions are indexed."""
+    repo_map = load_index(repo_source)
+    db = CruorDB(root)
+    installed = db.list_installed()
+
+    candidates = list(names) if names else sorted(installed.keys())
+    to_upgrade: list[str] = []
+    for pkg_name in candidates:
+        cur = installed.get(pkg_name)
+        if cur is None or pkg_name not in repo_map:
+            continue
+        cand = repo_map[pkg_name][0]
+        if force or is_newer_version(cand.version, cand.release, cur.version, cur.release):
+            to_upgrade.append(pkg_name)
+
+    if not to_upgrade:
+        return []
+    return install_packages(to_upgrade, root, repo_source, force=force)

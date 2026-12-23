@@ -1,6 +1,6 @@
 pkgname="cruor-desktop"
 pkgver="0.1"
-pkgrel="5"
+pkgrel="6"
 pkgdesc="CruorLinux desktop meta-package (seatd + dbus + ly + cruor-wm + labwc + XWayland + PipeWire + foot + fuzzel + fastfetch)"
 pkgtype="repack"
 arch="x86_64"
@@ -62,6 +62,9 @@ EOF
     install -d "$PKGDIR/etc/skel/.config/cruor-wm" "$PKGDIR/etc/skel/.config/foot" "$PKGDIR/etc/skel/.config/fuzzel" "$PKGDIR/etc/skel/.config/fastfetch"
     if [ -x /usr/bin/cruor-theme ]; then
         HOME="$PKGDIR/etc/skel" XDG_CONFIG_HOME="$PKGDIR/etc/skel/.config" /usr/bin/cruor-theme crimson-noir >/dev/null 2>&1 || true
+    fi
+    if [ -f /usr/share/cruor-wm/cruorwm.conf ]; then
+        cp -f /usr/share/cruor-wm/cruorwm.conf "$PKGDIR/etc/skel/.config/cruor-wm/cruorwm.conf"
     fi
 
     cat > "$PKGDIR/etc/skel/.bash_profile" <<'EOF'

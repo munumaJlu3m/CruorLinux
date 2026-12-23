@@ -35,7 +35,7 @@ STAGE5B_PACKAGES=(
     egl-x11
     vulkan-tools
     nvidia-utils
-    chromium
+    ungoogled-chromium
     steam
     cruor-desktop
 )
@@ -43,7 +43,7 @@ STAGE5B_PACKAGES=(
 for pkg in "${STAGE5B_PACKAGES[@]}"; do
     if [ "${CRUOR_LIBC}" != "glibc" ]; then
         case "$pkg" in
-            nvidia-utils|chromium|steam)
+            nvidia-utils|ungoogled-chromium|steam)
                 echo "[stage5b] Skipping glibc-only repack for ${CRUOR_LIBC}: $pkg"
                 continue
                 ;;

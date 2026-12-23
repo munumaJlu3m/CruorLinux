@@ -13,7 +13,8 @@ from .archive import inspect_package
 from .builder import build_recipe, find_project_root, load_profile_env
 from .db import CruorDB
 from .models import CruorPkgError
-from .repo import build_index, install_packages
+from .repack import sync_upstream_packages
+from .repo import build_index, install_packages, upgrade_packages
 
 
 def _default_repo_dir(project_root: Path, libc: str, arch: str) -> Path:
@@ -169,6 +170,31 @@ def _cmd_pkg_index(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pkg_upgrade(args: argparse.Namespace) -> int:
+    root_path = Path(args.root).resolve()
+    repo_source = _resolve_repo_source(args.repo, root_path, args.libc, args.arch)
+    upgraded = upgrade_packages(args.targets or None, root_path, repo_source, force=args.force)
+    if not upgraded:
+        print("System packages up to date.")
+    for info in upgraded:
+        print(f"UPGRADED {info.name} {info.full_version} ({info.libc})")
+    if args.upstream:
+        res = sync_upstream_packages(None, root_path, force=args.force)
+        for name, status, info in res:
+            ver = info.full_version if info else "-"
+            print(f"UPSTREAM {name}: {status} ({ver})")
+    return 0
+
+
+def _cmd_pkg_sync_upstream(args: argparse.Namespace) -> int:
+    root_path = Path(args.root).resolve()
+    res = sync_upstream_packages(args.targets or None, root_path, force=args.force)
+    for name, status, info in res:
+        ver = info.full_version if info else "-"
+        print(f"UPSTREAM {name}: {status} ({ver})")
+    return 0
+
+
 def _cmd_script_delegate(script_name: str, args: argparse.Namespace) -> int:
     proj = find_project_root()
     script_path = proj / "scripts" / script_name
@@ -233,6 +259,20 @@ def build_parser() -> argparse.ArgumentParser:
     pidx = pkg_sub.add_parser("index", help="Build INDEX.json for a package repository")
     pidx.add_argument("repo_dir", nargs="?", default="", help="Repository directory")
     pidx.set_defaults(func=_cmd_pkg_index)
+
+    pupg = pkg_sub.add_parser("upgrade", help="Upgrade installed packages from repository")
+    pupg.add_argument("targets", nargs="*", help="Optional specific packages to upgrade")
+    pupg.add_argument("--root", default="/", help="Target root filesystem path")
+    pupg.add_argument("--repo", default="", help="Repository directory or URL override")
+    pupg.add_argument("--upstream", action="store_true", help="Also locally repack latest third-party apps from upstream")
+    pupg.add_argument("--force", action="store_true", help="Force reinstall/repack")
+    pupg.set_defaults(func=_cmd_pkg_upgrade)
+
+    psync = pkg_sub.add_parser("sync-upstream", help="Check and locally repack third-party apps directly from upstream")
+    psync.add_argument("targets", nargs="*", help="Optional app names (ungoogled-chromium, steam)")
+    psync.add_argument("--root", default="/", help="Target root filesystem path")
+    psync.add_argument("--force", action="store_true", help="Force repack even if already latest")
+    psync.set_defaults(func=_cmd_pkg_sync_upstream)
 
     for cmd_name, script_file, help_txt in (
         ("stage0", "stage0-toolchain.sh", "Build Stage 0 cross-toolchain and Stage 1 tools"),

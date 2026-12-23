@@ -1,4 +1,4 @@
-# План разработки (Roadmap) CruorLinux до MVP и `musl`-порта
+# План разработки (Roadmap) CruorLinux
 
 Каждый этап считается завершённым только после прохождения всех **критериев проверки**.
 
@@ -9,7 +9,7 @@
 
 ### Задачи
 1. Организовать дерево каталогов (`cruor`, `pkg/`, `profiles/`, `recipes/`, `kernel/`, `overlay/`, `scripts/`) и `.gitignore` (исключить `build/`, `cache/`, `out/`).
-2. Реализовать профили `profiles/common.env`, `profiles/glibc-x86_64.env` (`x86_64-v2` + `i686`, лимиты `BUILD_JOBS=4` / `LINK_JOBS=1` под хост без swap), заготовку `profiles/musl-x86_64.env`.
+2. Реализовать профили `profiles/common.env` и `profiles/glibc-x86_64.env` (`x86_64-v2` + `i686`, лимиты `BUILD_JOBS=4` / `LINK_JOBS=1` под хост без swap).
 3. Написать минимальный пакетный менеджер `cruor-pkg` (Python 3):
    - упаковка каталога staging в `.cruor.tar.zst` с генерацией `.cruor/PKGINFO` и `.cruor/FILES` (SHA-256);
    - установка и удаление пакетов в `--root` (для Stage 1/образов и живой системы);
@@ -98,26 +98,10 @@
 ### Задачи
 1. Включить 32-bit `multilib` в тулчейне и собрать базовые `-32bit` пакеты в `/usr/lib32` (`glibc-32bit`, `gcc-libs-32bit`, `zlib-ng-32bit`, `openssl-32bit`, `libdrm-32bit`, `mesa-32bit`, `pipewire-32bit`, `alsa-lib-32bit`, X11-библиотеки для Steam).
 2. Настроить сборку открытых модулей ядра **`nvidia-open`** под ядро CruorLinux + рецепт перепаковки **`nvidia-utils`** и **`nvidia-utils-32bit`** (EGL-Wayland, Vulkan ICD, X11/GLX).
-3. Создать рецепты перепаковки (`pkgtype="repack"`) для **`chromium`** и **`steam`** (с проверкой всех runtime-зависимостей).
-4. Добавить в ядро полный набор драйверов для реального железа (`i5-14400F`, NVMe, Ethernet/Wi-Fi материнской платы, USB/геймпады) и развернуть систему на реальный Btrfs-раздел ПК.
+3. Создать рецепты перепаковки (`pkgtype="repack"`) для **`ungoogled-chromium`** и **`steam`** (с проверкой всех runtime-зависимостей и локальным авто-обновлением через `cruor-pkg sync-upstream`).
+4. Добавить в ядро набор драйверов для реального железа (`i5-14400F`, NVMe, Ethernet/Wi-Fi, USB/геймпады) и утилиту `cruor-install` для разметки и установки на реальный диск ПК.
 
 ### Критерии проверки
 - Система грузится на реальном железе (`i5-14400F` + `RTX 3050`) через `Limine` без `initramfs` в `labwc` с активным драйвером NVIDIA.
 - Работают 64-bit и 32-bit Vulkan/OpenGL (`vulkaninfo`, `glxinfo` для 64 и 32 бит).
-- `Chromium` воспроизводит видео с аппаратным ускорением и звуком через `PipeWire`.
-- `Steam` запускается, логинится, запускает игру через `Proton` на RTX 3050 (без тиринга/мерцания в `XWayland`).
-
----
-
-## Этап 6. Вторая редакция на `musl` (порт и контейнер совместимости)
-**Цель:** собрать альтернативную сверхлёгкую редакцию на `musl` из той же кодовой базы рецептов.
-
-### Задачи
-1. Заполнить и активировать `profiles/musl-x86_64.env` (`TARGET_TRIPLET=x86_64-cruor-linux-musl`, `multilib=no`).
-2. Провести кросс-бутстрап `musl` Stage 0/1 и пересобрать базовую систему (`runit`, `eudev`, `OpenSSL`, `bash`, `coreutils`, `dhcpcd`, `iwd`) с добавлением локальных патчей `patches/musl/` в рецепты.
-3. Пересобрать графический стек (`seatd`, `dbus`, `Mesa` с **`NVK`/`nouveau`** + `virtio-gpu`, `wlroots`, `labwc`, `PipeWire`).
-4. Реализовать рецепт и обёртку лёгкого изолированного **`glibc`-контейнера (`bubblewrap`)** с пробросом `/dev/dri`, Wayland-сокета и `PipeWire`-сокета для запуска `glibc`-программ и Steam.
-
-### Критерии проверки
-- `musl`-редакция грузится в QEMU/KVM и на железе (на `nouveau` + `NVK`), все бинарники базы слинкованы с `/lib/ld-musl-x86_64.so.1`.
-- Внутри `labwc` на `musl` работает запуск тестового `glibc`-приложения (и Steam/игры на открытом стеке) через `bubblewrap`-контейнер.
+- `ungoogled-chromium` и `Steam` установлены через `cruor-pkg`; проверены 32-bit GL/Vulkan и загрузка DOM в `ungoogled-chromium`.

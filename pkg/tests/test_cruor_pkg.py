@@ -21,7 +21,8 @@ from cruor_pkg.models import (
     VerificationError,
     validate_relpath,
 )
-from cruor_pkg.repo import build_index, install_packages
+from cruor_pkg.repack import extract_ar_members, is_newer_version, sync_upstream_packages
+from cruor_pkg.repo import build_index, install_packages, upgrade_packages
 from cruor_pkg.resolver import resolve_install_order
 
 
@@ -297,6 +298,153 @@ package() {
             arch.write_bytes(b"corrupted")
             with self.assertRaises(VerificationError):
                 install_packages(["nettool"], self.tmp / "bad_root", url)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_upgrade_packages_and_sync_upstream(self) -> None:
+        import http.server
+        import io
+        import json
+        import subprocess
+        import tarfile
+        import threading
+
+        repo = self.tmp / "upg_repo"
+        root = self.tmp / "upg_root"
+
+        # 1. Install v1.0 of a base lib and v200.0 (locally newer) of ungoogled-chromium
+        st_lib = self.tmp / "s-lib"
+        (st_lib / "usr" / "bin").mkdir(parents=True)
+        (st_lib / "usr" / "bin" / "tool").write_text("v1\n", encoding="utf-8")
+        a1 = pack_package(st_lib, PkgInfo(name="tool", version="1.0", release="1"), repo)
+
+        db = CruorDB(root)
+        db.install_archive(a1)
+
+        # Repo gets tool 1.1
+        (st_lib / "usr" / "bin" / "tool").write_text("v11\n", encoding="utf-8")
+        pack_package(st_lib, PkgInfo(name="tool", version="1.1", release="1"), repo)
+        a1.unlink()
+        build_index(repo)
+
+        self.assertTrue(is_newer_version("159.0.8154.112", "1", "159.0.8154.58", "2"))
+        self.assertFalse(is_newer_version("159.0.8154.58", "2", "159.0.8154.112", "1"))
+
+        upgraded = upgrade_packages(None, root, repo)
+        self.assertEqual([p.name for p in upgraded], ["tool"])
+        self.assertEqual(db.list_installed()["tool"].full_version, "1.1-1")
+
+        # 2. Mock upstream HTTP payloads for ungoogled-chromium & steam
+        srv_dir = self.tmp / "upstream_srv"
+        srv_dir.mkdir(parents=True)
+
+        # Build mock ungoogled-chromium tar.xz
+        uc_src = self.tmp / "uc-src" / "ungoogled-chromium-160.0.1-1-x86_64_linux"
+        uc_src.mkdir(parents=True)
+        for fn in ("chrome", "chrome_crashpad_handler", "chrome-wrapper", "product_logo_48.png"):
+            p = uc_src / fn
+            p.write_text(f"payload-{fn}\n", encoding="utf-8")
+        uc_txz = srv_dir / "ungoogled-chromium-160.0.1-1-x86_64_linux.tar.xz"
+        subprocess.run(
+            ["tar", "-cJf", str(uc_txz), "-C", str(self.tmp / "uc-src"), uc_src.name],
+            check=True,
+        )
+
+        # Build mock steam_latest.deb (ar archive containing control.tar.gz + data.tar.gz)
+        ctl_buf = io.BytesIO()
+        with tarfile.open(fileobj=ctl_buf, mode="w:gz") as tf:
+            ctl_bytes = b"Package: steam-launcher\nVersion: 1.0.0.99\nArchitecture: all\n"
+            ti = tarfile.TarInfo("./control")
+            ti.size = len(ctl_bytes)
+            tf.addfile(ti, io.BytesIO(ctl_bytes))
+
+        data_buf = io.BytesIO()
+        with tarfile.open(fileobj=data_buf, mode="w:gz") as tf:
+            script = b"#!/bin/sh\necho steam-99\n"
+            ti = tarfile.TarInfo("./usr/lib/steam/bin_steam.sh")
+            ti.mode = 0o755
+            ti.size = len(script)
+            tf.addfile(ti, io.BytesIO(script))
+
+        def ar_member(name: str, data: bytes) -> bytes:
+            hdr = f"{name:<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode("ascii")
+            pad = b"\n" if len(data) % 2 == 1 else b""
+            return hdr + data + pad
+
+        deb_bytes = b"!<arch>\n" + ar_member("control.tar.gz", ctl_buf.getvalue()) + ar_member("data.tar.gz", data_buf.getvalue())
+        (srv_dir / "steam_latest.deb").write_bytes(deb_bytes)
+        ar_test_dir = self.tmp / "ar_test"
+        parsed = extract_ar_members(srv_dir / "steam_latest.deb", ar_test_dir)
+        self.assertIn("control.tar.gz", parsed)
+        self.assertIn("data.tar.gz", parsed)
+
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=str(srv_dir), **kwargs)
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            (srv_dir / "uc_latest.json").write_text(
+                json.dumps(
+                    {
+                        "tag_name": "160.0.1-1",
+                        "assets": [
+                            {
+                                "name": uc_txz.name,
+                                "browser_download_url": f"http://127.0.0.1:{port}/{uc_txz.name}",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Install mock base packages satisfied by empty meta packages so check_deps passes
+            for dep in ("glibc", "gcc-libs", "glib", "nspr", "nss", "at-spi2-core", "dbus",
+                        "cups", "expat", "libxcb", "libxkbcommon", "alsa-lib", "mesa", "libx11",
+                        "libxext", "cairo", "pango", "eudev", "libxcomposite", "libxdamage",
+                        "libxfixes", "libxrandr", "dejavu-fonts"):
+                st_d = self.tmp / f"dep-{dep}"
+                (st_d / "usr" / "share" / dep).mkdir(parents=True)
+                (st_d / "usr" / "share" / dep / "x").write_text("1", encoding="utf-8")
+                db.install_archive(pack_package(st_d, PkgInfo(name=dep, version="1.0", pkgtype="meta"), self.tmp / "deprepo"))
+
+            res = sync_upstream_packages(
+                ["ungoogled-chromium"],
+                root,
+                url_overrides={"ungoogled-chromium": f"http://127.0.0.1:{port}/uc_latest.json"},
+            )
+            self.assertEqual(res[0][1], "updated")
+            self.assertEqual(db.list_installed()["ungoogled-chromium"].full_version, "160.0.1-1")
+            self.assertTrue((root / "usr" / "bin" / "ungoogled-chromium").is_file())
+            self.assertTrue((root / "usr" / "bin" / "chromium").is_symlink())
+            self.assertEqual(db.verify_package("ungoogled-chromium"), [])
+
+            # Second sync skips download because installed version == upstream
+            res2 = sync_upstream_packages(
+                ["ungoogled-chromium"],
+                root,
+                url_overrides={"ungoogled-chromium": f"http://127.0.0.1:{port}/uc_latest.json"},
+            )
+            self.assertEqual(res2[0][1], "up-to-date")
+
+            # Seed steam deps via --nodeps equivalent or empty meta pkg; test _repack_steam directly with dummy existing entry
+            from cruor_pkg.repack import _repack_steam
+            st_s = self.tmp / "s-old"
+            (st_s / "usr" / "lib" / "steam").mkdir(parents=True)
+            (st_s / "usr" / "lib" / "steam" / "bin_steam.sh").write_text("old\n", encoding="utf-8")
+            old_steam = pack_package(st_s, PkgInfo(name="steam", version="1.0.0.80", depends=["glibc"]), self.tmp / "deprepo")
+            db.install_archive(old_steam)
+            res_steam = _repack_steam(root, db, db.list_installed(), deb_url=f"http://127.0.0.1:{port}/steam_latest.deb")
+            self.assertIsNotNone(res_steam)
+            self.assertEqual(res_steam.full_version, "1.0.0.99-1")
+            self.assertTrue((root / "usr" / "bin" / "steam").is_symlink())
+            self.assertEqual(db.verify_package("steam"), [])
         finally:
             server.shutdown()
             server.server_close()

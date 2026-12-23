@@ -35,3 +35,4 @@ meson|1.13.0|meson-1.13.0.tar.gz|https://github.com/mesonbuild/meson/releases/do
 ell|0.83|ell-0.83.tar.xz|https://cdn.kernel.org/pub/linux/libs/ell/ell-0.83.tar.xz
 iwd|3.12|iwd-3.12.tar.xz|https://cdn.kernel.org/pub/linux/network/wireless/iwd-3.12.tar.xz
 bzip2|1.0.8|bzip2-1.0.8.tar.gz|https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
+dosfstools|4.2|dosfstools-4.2.tar.gz|https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz
