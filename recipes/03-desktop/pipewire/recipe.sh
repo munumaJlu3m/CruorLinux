@@ -1,13 +1,13 @@
 pkgname="pipewire"
 pkgver="1.6.12"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="Low-latency multimedia and PulseAudio server (started only inside desktop session)"
 pkgtype="source"
 arch="x86_64"
 libc_support="glibc musl"
 multilib="yes"
-depends="glibc gcc-libs dbus alsa-lib ncurses readline"
-depends_musl="musl gcc-libs dbus alsa-lib ncurses readline"
+depends="glibc gcc-libs dbus alsa-lib ncurses readline bluez sbc"
+depends_musl="musl gcc-libs dbus alsa-lib ncurses readline bluez sbc"
 triggers="ldconfig"
 
 source="https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/${pkgver}/pipewire-${pkgver}.tar.gz"
@@ -32,9 +32,9 @@ build() {
         -Dselinux=disabled \
         -Dgstreamer=disabled \
         -Dgstreamer-device-provider=disabled \
-        -Dbluez5=disabled \
+        -Dbluez5=enabled \
         -Dlibcamera=disabled \
-        -Dflatpak=disabled \
+        -Dflatpak=enabled \
         -Dsnap=disabled \
         -Dpipewire-v4l2=disabled \
         -Dpipewire-jack=disabled \

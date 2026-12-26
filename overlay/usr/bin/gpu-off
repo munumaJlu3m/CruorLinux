@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 
-_modprobe_as_root() {
+KILL_PROCS=0
+if [ "${1:-}" = "--kill" ] || [ "${1:-}" = "-k" ]; then
+    KILL_PROCS=1
+fi
+
+_as_root() {
     if [ "$(id -u)" -eq 0 ]; then
         "$@"
     elif command -v doas >/dev/null 2>&1; then
@@ -12,18 +17,100 @@ _modprobe_as_root() {
     fi
 }
 
+_nvidia_users() {
+    python3 - <<'PY'
+import os
+from pathlib import Path
+seen = {}
+for proc in Path("/proc").iterdir():
+    if not proc.name.isdigit():
+        continue
+    fd_dir = proc / "fd"
+    if not fd_dir.is_dir():
+        continue
+    try:
+        for fd in fd_dir.iterdir():
+            try:
+                tgt = os.readlink(fd)
+            except OSError:
+                continue
+            if tgt.startswith("/dev/nvidia"):
+                comm = (proc / "comm").read_text(errors="ignore").strip()
+                seen[int(proc.name)] = comm
+                break
+    except PermissionError:
+        continue
+for pid, comm in sorted(seen.items()):
+    print(f"{pid} {comm}")
+PY
+}
+
 if [ ! -d /sys/module/nvidia ]; then
     echo "NVIDIA GPU already unloaded."
     exit 0
 fi
 
-for mod in nvidia_drm nvidia_modeset nvidia_uvm nvidia; do
-    if [ -d "/sys/module/$mod" ]; then
-        _modprobe_as_root /sbin/modprobe -r "$mod" || {
-            echo "gpu-off: failed to unload $mod (close apps using GPU first)" >&2
-            exit 1
-        }
+if [ "$KILL_PROCS" -eq 1 ]; then
+    _as_root /bin/sh -c '
+        python3 - <<'\''PY'\''
+import os, signal, time
+from pathlib import Path
+pids = set()
+for proc in Path("/proc").iterdir():
+    if not proc.name.isdigit():
+        continue
+    pid = int(proc.name)
+    if pid == os.getpid():
+        continue
+    fd_dir = proc / "fd"
+    if not fd_dir.is_dir():
+        continue
+    try:
+        for fd in fd_dir.iterdir():
+            try:
+                if os.readlink(fd).startswith("/dev/nvidia"):
+                    pids.add(pid)
+                    break
+            except OSError:
+                pass
+    except OSError:
+        pass
+for p in pids:
+    try: os.kill(p, signal.SIGTERM)
+    except OSError: pass
+if pids:
+    time.sleep(0.5)
+for p in pids:
+    try: os.kill(p, signal.SIGKILL)
+    except OSError: pass
+PY
+        for mod in nvidia_drm nvidia_modeset nvidia_uvm nvidia; do
+            if [ -d "/sys/module/$mod" ]; then
+                /sbin/modprobe -r "$mod" || exit 1
+            fi
+        done
+    '
+    echo "NVIDIA GPU unloaded."
+    exit 0
+fi
+
+if ! _as_root /bin/sh -c '
+    for mod in nvidia_drm nvidia_modeset nvidia_uvm nvidia; do
+        if [ -d "/sys/module/$mod" ]; then
+            /sbin/modprobe -r "$mod" || exit 1
+        fi
+    done
+'; then
+    echo "gpu-off: failed to unload NVIDIA modules." >&2
+    holders="$(_nvidia_users || true)"
+    if [ -n "$holders" ]; then
+        echo "Processes holding /dev/nvidia*:" >&2
+        printf '%s\n' "$holders" | sed 's/^/  PID /' >&2
+        echo "Close them or run: gpu-off --kill" >&2
+    else
+        echo "Run with root (or gpu-off --kill) to inspect processes holding /dev/nvidia*." >&2
     fi
-done
+    exit 1
+fi
 
 echo "NVIDIA GPU unloaded."

@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Interactive diff/merge helper for .cruornew configuration files."""
+
+from __future__ import annotations
+
+import difflib
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def find_cruornew(base: Path) -> list[Path]:
+    found: list[Path] = []
+    if not base.is_dir():
+        return found
+    for p in sorted(base.rglob("*.cruornew")):
+        if p.is_file() or p.is_symlink():
+            found.append(p)
+    return found
+
+
+def show_diff(orig: Path, newf: Path) -> None:
+    if orig.is_symlink() or newf.is_symlink():
+        ot = os.readlink(orig) if orig.is_symlink() else "(regular file)"
+        nt = os.readlink(newf) if newf.is_symlink() else "(regular file)"
+        print(f"--- {orig} -> {ot}")
+        print(f"+++ {newf} -> {nt}")
+        return
+    a = orig.read_text(encoding="utf-8", errors="replace").splitlines(True) if orig.is_file() else []
+    b = newf.read_text(encoding="utf-8", errors="replace").splitlines(True)
+    for line in difflib.unified_diff(a, b, fromfile=str(orig), tofile=str(newf)):
+        sys.stdout.write(line)
+
+
+def main() -> int:
+    list_only = False
+    root = Path("/etc")
+    for arg in sys.argv[1:]:
+        if arg in ("--list", "-l"):
+            list_only = True
+        elif arg in ("-h", "--help"):
+            print("Usage: cruor-etc [--list] [directory]")
+            return 0
+        else:
+            root = Path(arg)
+    items = find_cruornew(root)
+    if not items:
+        print(f"No .cruornew files found under {root}.")
+        return 0
+    if list_only:
+        for newf in items:
+            print(newf)
+        return 0
+
+    for newf in items:
+        orig = Path(str(newf).removesuffix(".cruornew"))
+        print(f"\n=== {newf} ===")
+        while True:
+            ans = input("[d]iff / [o]verwrite / [k]eep current (delete .cruornew) / [e]dit / [s]kip / [q]uit: ").strip().lower()
+            if ans == "d":
+                show_diff(orig, newf)
+            elif ans == "o":
+                if os.geteuid() != 0 and str(orig).startswith("/etc"):
+                    print("Run with doas cruor-etc to apply changes.", file=sys.stderr)
+                    continue
+                shutil.move(str(newf), str(orig))
+                print(f"Replaced {orig}")
+                break
+            elif ans == "k":
+                if os.geteuid() != 0 and str(newf).startswith("/etc"):
+                    print("Run with doas cruor-etc to remove files.", file=sys.stderr)
+                    continue
+                newf.unlink()
+                print(f"Removed {newf}")
+                break
+            elif ans == "e":
+                editor = os.environ.get("EDITOR") or shutil.which("nvim") or shutil.which("vi") or "nano"
+                cmd = [editor, "-d", str(orig), str(newf)] if "vi" in Path(editor).name else [editor, str(orig), str(newf)]
+                subprocess.run(cmd, check=False)
+            elif ans == "s":
+                break
+            elif ans == "q":
+                return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

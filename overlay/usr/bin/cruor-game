@@ -1,0 +1,51 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -lt 1 ]; then
+    echo "Usage: cruor-game <command> [args...]" >&2
+    exit 2
+fi
+
+PREV_PROFILE=""
+if command -v cruor-power >/dev/null 2>&1; then
+    PREV_PROFILE="$(cruor-power get 2>/dev/null || true)"
+    cruor-power performance >/dev/null 2>&1 || true
+fi
+
+DND_SET=0
+if command -v makoctl >/dev/null 2>&1 && [ -n "${WAYLAND_DISPLAY:-}" ]; then
+    if makoctl mode -a dnd >/dev/null 2>&1; then
+        DND_SET=1
+    fi
+fi
+
+restore() {
+    if [ "$DND_SET" -eq 1 ]; then
+        makoctl mode -r dnd >/dev/null 2>&1 || true
+    fi
+    if [ -n "$PREV_PROFILE" ] && command -v cruor-power >/dev/null 2>&1; then
+        cruor-power "$PREV_PROFILE" >/dev/null 2>&1 || true
+    fi
+}
+trap restore EXIT INT TERM
+
+if [ -f /etc/modprobe.d/nvidia-blacklist.conf ] && command -v gpu-on >/dev/null 2>&1; then
+    gpu-on >/dev/null 2>&1 || true
+    export __NV_PRIME_RENDER_OFFLOAD=1
+    export __GLX_VENDOR_LIBRARY_NAME=nvidia
+    export __VK_LAYER_NV_optimus=NVIDIA_only
+fi
+
+export DXVK_ENABLE_NVAPI="${DXVK_ENABLE_NVAPI:-1}"
+export PROTON_ENABLE_NVAPI="${PROTON_ENABLE_NVAPI:-1}"
+export VKD3D_CONFIG="${VKD3D_CONFIG:-dxr11,dxr}"
+
+if command -v mangohud >/dev/null 2>&1 && [ "${CRUOR_NO_MANGOHUD:-0}" != "1" ]; then
+    set -- mangohud "$@"
+fi
+
+if command -v nice >/dev/null 2>&1; then
+    nice -n -5 "$@"
+else
+    "$@"
+fi

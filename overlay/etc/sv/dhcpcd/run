@@ -1,3 +1,4 @@
 #!/bin/sh
-install -d -m 0755 /var/lib/dhcpcd /var/empty
+install -d -m 0750 /var/lib/dhcpcd
+install -d -m 0755 /var/empty
 exec /usr/bin/dhcpcd -B

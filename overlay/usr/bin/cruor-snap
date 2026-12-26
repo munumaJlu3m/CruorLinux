@@ -17,21 +17,59 @@ _root_partuuid() {
 }
 
 _write_limine_rollback() {
-    local label="$1" puuid ucode_line="" kpath="boot():/vmlinuz-cruor"
-    [ -w /boot/limine.conf ] || return 0
+    local label="$1" puuid kpath="boot():/vmlinuz-cruor"
     puuid="$(_root_partuuid)"
     [ -n "$puuid" ] || return 0
     [ -f /boot/vmlinuz-cruor.prev ] && kpath="boot():/vmlinuz-cruor.prev"
-    [ -f /boot/intel-ucode.img ] && ucode_line="${ucode_line}    module_path: boot():/intel-ucode.img\n"
-    [ -f /boot/amd-ucode.img ] && ucode_line="${ucode_line}    module_path: boot():/amd-ucode.img\n"
-    sed -i '/^\/CruorLinux (Previous)/,/^$/d' /boot/limine.conf
-    python3 -c '
-p = "/boot/limine.conf"
-txt = open(p, encoding="utf-8").read().rstrip() + "\n"
-open(p, "w", encoding="utf-8").write(txt)
-' 2>/dev/null || true
-    printf '\n/CruorLinux (Previous)\n    protocol: linux\n    path: %s\n%b    cmdline: root=PARTUUID=%s rootfstype=btrfs rootflags=subvol=@snapshots/%s,compress=zstd:1 init=/usr/bin/runit-init console=tty0 console=ttyS0,115200\n' \
-        "$kpath" "$ucode_line" "$puuid" "$label" >> /boot/limine.conf
+    python3 - "$label" "$puuid" "$kpath" <<'PY'
+import re, sys
+from pathlib import Path
+
+label, puuid, kpath = sys.argv[1], sys.argv[2], sys.argv[3]
+targets = [Path("/boot/EFI/cruor/limine.conf"), Path("/boot/limine.conf")]
+ucode_lines = []
+for uc in ("intel-ucode.img", "amd-ucode.img"):
+    if Path(f"/boot/{uc}").is_file():
+        ucode_lines.append(f"    module_path: boot():/{uc}")
+ucode_block = ("\n".join(ucode_lines) + "\n") if ucode_lines else ""
+
+for cfg in targets:
+    if not cfg.is_file():
+        continue
+    text = cfg.read_text(encoding="utf-8", errors="ignore")
+    lines = text.splitlines()
+
+    extra_kargs = ""
+    in_main = False
+    for line in lines:
+        if line.startswith("/"):
+            in_main = line.strip() == "/CruorLinux"
+            continue
+        if in_main and line.lstrip().startswith("cmdline:"):
+            m = re.search(r"init=/usr/bin/runit-init(.*?)(?:\s+console=|\s+loglevel=|$)", line)
+            if m:
+                extra_kargs = m.group(1).rstrip()
+            break
+
+    kept = []
+    skip = False
+    for line in lines:
+        if line.startswith("/"):
+            skip = line.strip() == "/CruorLinux (Previous)"
+        if not skip:
+            kept.append(line)
+
+    body = "\n".join(kept).rstrip()
+    entry = (
+        f"\n\n/CruorLinux (Previous)\n"
+        f"    protocol: linux\n"
+        f"    path: {kpath}\n"
+        f"{ucode_block}"
+        f"    cmdline: root=PARTUUID={puuid} rootfstype=btrfs rootflags=subvol=@snapshots/{label},compress=zstd:1 "
+        f"init=/usr/bin/runit-init{extra_kargs} console=tty0 console=ttyS0,115200\n"
+    )
+    cfg.write_text(body + entry, encoding="utf-8")
+PY
 }
 
 _prune_to_two() {
@@ -43,6 +81,91 @@ _prune_to_two() {
         [ "$base" = "$keep" ] && continue
         btrfs subvolume delete "$d" >/dev/null 2>&1 || true
     done
+}
+
+_diff_snapshot() {
+    local label="${1:-prev}" snap_path="${SNAP_DIR}/${1:-prev}"
+    if [ ! -d "$snap_path" ]; then
+        echo "ERROR: snapshot not found: $snap_path" >&2
+        exit 1
+    fi
+    python3 - "$snap_path" <<'PY'
+import sys
+from pathlib import Path
+
+snap = Path(sys.argv[1])
+
+def read_pkgs(root: Path) -> dict[str, str]:
+    db = root / "var" / "db" / "cruor" / "installed"
+    out = {}
+    if not db.is_dir():
+        return out
+    for p in sorted(db.glob("*/PKGINFO")):
+        kv = {}
+        for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if "=" in ln:
+                k, v = ln.split("=", 1)
+                kv[k.strip()] = v.strip()
+        if "name" in kv:
+            out[kv["name"]] = f"{kv.get('version', '?')}-{kv.get('release', '1')}"
+    return out
+
+cur_p = read_pkgs(Path("/"))
+old_p = read_pkgs(snap)
+all_names = sorted(set(cur_p) | set(old_p))
+changes = []
+for n in all_names:
+    c, o = cur_p.get(n), old_p.get(n)
+    if c != o:
+        changes.append((n, o or "(none)", c or "(removed)"))
+
+print("=== Package differences (snapshot -> current) ===")
+if not changes:
+    print("  (none)")
+else:
+    for n, o, c in changes:
+        print(f"  {n}: {o} -> {c}")
+
+print("\n=== /etc differences ===")
+etc_cur = Path("/etc")
+etc_old = snap / "etc"
+if etc_old.is_dir():
+    seen = set()
+    diffs = []
+    for base in (etc_cur, etc_old):
+        for p in base.rglob("*"):
+            if p.is_dir():
+                continue
+            rel = p.relative_to(base)
+            if rel in seen:
+                continue
+            seen.add(rel)
+            a, b = etc_old / rel, etc_cur / rel
+            if not a.exists() and not a.is_symlink():
+                diffs.append(f"  + /etc/{rel}")
+            elif not b.exists() and not b.is_symlink():
+                diffs.append(f"  - /etc/{rel}")
+            elif a.is_symlink() != b.is_symlink():
+                diffs.append(f"  M /etc/{rel}")
+            elif a.is_symlink():
+                try:
+                    import os
+                    if os.readlink(a) != os.readlink(b):
+                        diffs.append(f"  M /etc/{rel}")
+                except OSError:
+                    pass
+            elif a.is_file() and b.is_file():
+                try:
+                    if a.stat().st_size != b.stat().st_size or a.read_bytes() != b.read_bytes():
+                        diffs.append(f"  M /etc/{rel}")
+                except OSError:
+                    pass
+    if diffs:
+        for d in sorted(diffs)[:60]:
+            print(d)
+    else:
+        print("  (none)")
+PY
 }
 
 case "$CMD" in
@@ -75,6 +198,9 @@ case "$CMD" in
             echo "No snapshots directory ($SNAP_DIR)"
         fi
         ;;
+    diff)
+        _diff_snapshot "${2:-prev}"
+        ;;
     delete)
         label="${2:?Usage: cruor-snap delete <name>}"
         btrfs subvolume delete "$SNAP_DIR/$label"
@@ -105,11 +231,11 @@ case "$CMD" in
         btrfs subvolume snapshot "$mnt/@snapshots/$label" "$mnt/@"
         if [ -d "$mnt/@persist" ] && [ -f "$mnt/@/etc/cruor-persist.conf" ]; then
             while IFS= read -r rel || [ -n "$rel" ]; do
-                case "$rel" in
-                    ""|\#*) continue ;;
-                esac
+                rel="${rel%%#*}"
+                rel="$(printf '%s' "$rel" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+                [ -n "$rel" ] || continue
                 src="$mnt/@persist${rel}"
-                if [ -e "$src" ]; then
+                if [ -e "$src" ] || [ -L "$src" ]; then
                     dst="$mnt/@${rel}"
                     mkdir -p "$(dirname "$dst")"
                     rm -rf "$dst"
@@ -118,10 +244,11 @@ case "$CMD" in
             done < "$mnt/@/etc/cruor-persist.conf"
         fi
         btrfs subvolume delete "$mnt/@snapshots/rollback-tmp" >/dev/null || true
+        rm -f /boot/.cruor-boot-pending 2>/dev/null || true
         echo "Rolled back @ to @snapshots/$label (max 2 states kept). Reboot to apply."
         ;;
     *)
-        echo "Usage: cruor-snap {save-prev|prune|create [name]|list|delete <name>|boot-entry [name]|rollback [name]}" >&2
+        echo "Usage: cruor-snap {save-prev|prune|create [name]|list|diff [name]|delete <name>|boot-entry [name]|rollback [name]}" >&2
         exit 2
         ;;
 esac

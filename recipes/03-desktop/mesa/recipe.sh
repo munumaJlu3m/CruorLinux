@@ -1,13 +1,13 @@
 pkgname="mesa"
 pkgver="26.3.2"
-pkgrel="3"
+pkgrel="4"
 pkgdesc="Open-source OpenGL/EGL/GBM/Vulkan drivers (Intel Iris/ANV, AMD RadeonSI/RADV, Nouveau, Zink, VirtIO, LLVMpipe)"
 pkgtype="source"
 arch="x86_64"
 libc_support="glibc"
 multilib="yes"
-depends="glibc gcc-libs expat zlib-ng zstd elfutils libdrm libglvnd wayland libx11 libxcb libxext libxshmfence libxxf86vm libxrandr libdisplay-info vulkan-loader llvm-libs spirv-tools"
-makedepends="meson ninja pkgconf python python-mako python-yaml glslang llvm spirv-llvm-translator"
+depends="glibc gcc-libs expat zlib-ng zstd elfutils libdrm libglvnd libva wayland libx11 libxcb libxext libxshmfence libxxf86vm libxrandr libdisplay-info vulkan-loader llvm-libs spirv-tools"
+makedepends="meson ninja pkgconf python python-mako python-yaml glslang llvm spirv-llvm-translator libva"
 triggers="ldconfig"
 
 source="https://archive.mesa3d.org/mesa-${pkgver}.tar.xz"
@@ -38,7 +38,7 @@ build() {
         -Dmesa-clc=enabled \
         -Dinstall-mesa-clc=true \
         -Dinstall-precomp-compiler=true \
-        -Dgallium-va=disabled \
+        -Dgallium-va=enabled \
         -Dspirv-tools=enabled \
         -Dlibunwind=disabled \
         -Dlmsensors=disabled \

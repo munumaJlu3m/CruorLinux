@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Declarative /etc/cruor.conf manager (export, apply, status)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+CONF_PATH = Path("/etc/cruor.conf")
+SYSCTL_PROFILE_FILE = Path("/etc/sysctl.d/90-cruor-profile.conf")
+
+SYSCTL_PROFILES = {
+    "desktop": "vm.swappiness=60\nvm.vfs_cache_pressure=100\n",
+    "laptop": "vm.swappiness=80\nvm.dirty_writeback_centisecs=1500\n",
+    "gaming": "vm.swappiness=10\nvm.max_map_count=2147483642\nkernel.split_lock_mitigate=0\n",
+}
+
+
+def parse_conf(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    theme = "crimson-noir"
+    cur_theme = Path("/etc/cruor-wm/current")
+    if cur_theme.is_file():
+        theme = cur_theme.read_text(encoding="utf-8", errors="ignore").strip() or theme
+
+    hostname = Path("/etc/hostname").read_text(encoding="utf-8", errors="ignore").strip() if Path("/etc/hostname").is_file() else "cruor"
+    tz = Path("/etc/timezone").read_text(encoding="utf-8", errors="ignore").strip() if Path("/etc/timezone").is_file() else "UTC"
+
+    keymap = "us"
+    km_file = Path("/etc/profile.d/keymap.sh")
+    if km_file.is_file():
+        for ln in km_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if "XKB_DEFAULT_LAYOUT=" in ln:
+                keymap = ln.split("=", 1)[1].strip().strip('"').strip("'")
+
+    gpu_mode = "auto"
+    bl = Path("/etc/modprobe.d/nvidia-blacklist.conf")
+    if bl.is_file() and "blacklist nvidia" in bl.read_text(encoding="utf-8", errors="ignore"):
+        gpu_mode = "nvidia-ondemand"
+    elif Path("/etc/modules-load.d/nvidia.conf").is_file():
+        if "nvidia" in Path("/etc/modules-load.d/nvidia.conf").read_text(encoding="utf-8", errors="ignore"):
+            gpu_mode = "nvidia"
+
+    svcs = sorted(p.name for p in Path("/var/service").iterdir()) if Path("/var/service").is_dir() else []
+    pkgs: list[str] = []
+    wf = Path("/etc/cruor-world")
+    if wf.is_file():
+        pkgs = [ln.split("#", 1)[0].strip() for ln in wf.read_text(encoding="utf-8", errors="ignore").splitlines()]
+        pkgs = [p for p in pkgs if p]
+
+    wm = "console"
+    if Path("/usr/bin/cruorwm").exists() and Path("/usr/bin/labwc").exists():
+        wm = "both"
+    elif Path("/usr/bin/cruorwm").exists():
+        wm = "cruorwm"
+    elif Path("/usr/bin/labwc").exists():
+        wm = "labwc"
+
+    profile = "desktop"
+    if SYSCTL_PROFILE_FILE.is_file():
+        txt = SYSCTL_PROFILE_FILE.read_text(encoding="utf-8", errors="ignore")
+        if "max_map_count" in txt:
+            profile = "gaming"
+        elif "dirty_writeback_centisecs" in txt:
+            profile = "laptop"
+
+    flatpaks: list[str] = []
+    if shutil.which("flatpak"):
+        res = subprocess.run(["flatpak", "list", "--app", "--columns=application"], capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            flatpaks = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+
+    lines = [
+        "# Declarative CruorLinux system profile (used by cruor-ctl and cruor-install --profile)",
+        f"hostname = {hostname}",
+        f"timezone = {tz}",
+        f"keymap = {keymap}",
+        f"wm = {wm}",
+        f"theme = {theme}",
+        f"gpu_mode = {gpu_mode}",
+        f"sysctl_profile = {profile}",
+        f"services = {' '.join(svcs)}",
+        f"flatpak = {' '.join(flatpaks)}",
+        f"packages = {' '.join(pkgs)}",
+    ]
+    out_text = "\n".join(lines) + "\n"
+    if args.output:
+        Path(args.output).write_text(out_text, encoding="utf-8")
+        print(f"Exported profile to {args.output}")
+    else:
+        print(out_text, end="")
+    return 0
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    if os.geteuid() != 0:
+        print("Run as root or via: doas cruor-ctl apply", file=sys.stderr)
+        return 1
+    cfg = parse_conf(Path(args.file))
+    if not cfg:
+        print(f"No settings found in {args.file}", file=sys.stderr)
+        return 1
+
+    if prof := cfg.get("sysctl_profile"):
+        if prof in SYSCTL_PROFILES:
+            SYSCTL_PROFILE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            SYSCTL_PROFILE_FILE.write_text(SYSCTL_PROFILES[prof], encoding="utf-8")
+            subprocess.run(["sysctl", "--system"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print(f"Applied sysctl profile: {prof}")
+
+    if theme := cfg.get("theme"):
+        if shutil.which("cruor-theme"):
+            Path("/etc/cruor-wm").mkdir(parents=True, exist_ok=True)
+            Path("/etc/cruor-wm/current").write_text(f"{theme}\n", encoding="utf-8")
+            src = Path(f"/usr/share/cruor-wm/themes/{theme}.conf")
+            if src.is_file():
+                shutil.copy2(src, "/etc/cruor-wm/theme.conf")
+            print(f"Applied system theme: {theme}")
+
+    if svcs_raw := cfg.get("services"):
+        var_svc = Path("/var/service")
+        var_svc.mkdir(parents=True, exist_ok=True)
+        for svc in svcs_raw.split():
+            sv_dir = Path("/etc/sv") / svc
+            link = var_svc / svc
+            if sv_dir.is_dir() and not link.exists():
+                link.symlink_to(sv_dir)
+                print(f"Enabled service: {svc}")
+
+    if pkgs_raw := cfg.get("packages"):
+        pkgs = sorted(set(pkgs_raw.split()))
+        if pkgs:
+            wf = Path("/etc/cruor-world")
+            wf.write_text(
+                "# Explicit packages for CruorLinux (used by cruor-pkg autoremove/apply)\n"
+                + "\n".join(pkgs) + "\n",
+                encoding="utf-8",
+            )
+            if not args.no_packages and shutil.which("cruor-pkg"):
+                cmd = ["cruor-pkg", "apply"]
+                if args.dry_run:
+                    cmd.append("--dry-run")
+                subprocess.run(cmd, check=False)
+
+    if fp_raw := cfg.get("flatpak"):
+        if shutil.which("flatpak") and not args.dry_run:
+            for app in fp_raw.split():
+                subprocess.run(["flatpak", "install", "-y", "--noninteractive", "flathub", app], check=False)
+
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    cfg = parse_conf(Path(args.file))
+    if not cfg:
+        print(f"{args.file} not configured yet. Run: cruor-ctl export")
+        return 0
+    for k, v in cfg.items():
+        if k == "packages":
+            print(f"{k:15s}: {len(v.split())} packages")
+        else:
+            print(f"{k:15s}: {v}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="cruor-ctl", description="Declarative system configuration tool")
+    ap.add_argument("-f", "--file", default=str(CONF_PATH), help="Path to cruor.conf")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_exp = sub.add_parser("export", help="Export current system state to cruor.conf format")
+    p_exp.add_argument("-o", "--output", default="", help="Write to file instead of stdout")
+    p_exp.set_defaults(fn=cmd_export)
+
+    p_app = sub.add_parser("apply", help="Apply declarative profile settings")
+    p_app.add_argument("--dry-run", action="store_true")
+    p_app.add_argument("--no-packages", action="store_true")
+    p_app.set_defaults(fn=cmd_apply)
+
+    p_st = sub.add_parser("status", help="Show active declarative profile")
+    p_st.set_defaults(fn=cmd_status)
+
+    args = ap.parse_args()
+    return int(args.fn(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

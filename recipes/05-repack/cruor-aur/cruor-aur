@@ -7,12 +7,14 @@ import argparse
 import configparser
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -200,24 +202,6 @@ def _pacman_official_set(pkgs: list[str], root: Path = ARCH_ROOT) -> tuple[list[
     return official, aur
 
 
-def _ensure_builder_setup(root: Path = ARCH_ROOT) -> None:
-    passwd = root / "etc" / "passwd"
-    group = root / "etc" / "group"
-    if passwd.is_file() and "builder:" not in passwd.read_text(encoding="utf-8", errors="ignore"):
-        with group.open("a", encoding="utf-8") as gf:
-            gf.write("builder:x:60000:\n")
-        with passwd.open("a", encoding="utf-8") as pf:
-            pf.write("builder:x:60000:60000:Cruor AUR Builder:/home/builder:/bin/bash\n")
-    sudoers_d = root / "etc" / "sudoers.d"
-    sudoers_d.mkdir(parents=True, exist_ok=True)
-    builder_sudo = sudoers_d / "cruor-builder"
-    builder_sudo.write_text("builder ALL=(ALL) NOPASSWD: ALL\n", encoding="utf-8")
-    os.chmod(builder_sudo, 0o440)
-    bhome = root / "home" / "builder"
-    bhome.mkdir(parents=True, exist_ok=True)
-    os.chown(bhome, 60000, 60000)
-
-
 def cmd_init(args: argparse.Namespace) -> int:
     require_root(sys.argv)
     if is_initialized() and not args.force:
@@ -251,7 +235,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if pacman_conf.is_file():
         txt = pacman_conf.read_text(encoding="utf-8")
         txt = txt.replace("#ParallelDownloads = 5", "ParallelDownloads = 5")
-        txt = txt.replace("CheckSpace", "#CheckSpace")
+        txt = re.sub(r"(?m)^CheckSpace\b", "#CheckSpace", txt)
         pacman_conf.write_text(txt, encoding="utf-8")
 
     mirrorlist = ARCH_ROOT / "etc" / "pacman.d" / "mirrorlist"
@@ -358,10 +342,27 @@ def export_desktop(
 
     host_bins = _host_system_bins()
     base_skip = {"pacman", "makepkg", "yay", "bash", "sh", "sudo", "su"}
+    explicit_bins: set[str] | None = None
+    if (root / "var" / "lib" / "pacman" / "local").is_dir() and is_initialized(root):
+        res = subprocess.run(
+            _bwrap_cmd(["/bin/bash", "-c", "pacman -Qlq $(pacman -Qeq) 2>/dev/null || true"], root=root, desktop=False),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            explicit_bins = {
+                Path(line.strip()).name
+                for line in res.stdout.splitlines()
+                if line.strip().startswith("/usr/bin/") and not line.strip().endswith("/")
+            }
+
     bin_count = 0
     for exe in sorted((root / "usr" / "bin").iterdir()):
         name = exe.name
         if name in host_bins or name in base_skip:
+            continue
+        if explicit_bins is not None and name not in explicit_bins:
             continue
         if not (exe.is_file() or exe.is_symlink()):
             continue
@@ -394,7 +395,10 @@ def export_desktop(
             orig_exec = cp.get("Desktop Entry", "Exec", fallback="").strip()
             if not orig_exec:
                 continue
-            cleaned_parts = [part for part in shlex.split(orig_exec) if not part.startswith("%")]
+            try:
+                cleaned_parts = [part for part in shlex.split(orig_exec) if not part.startswith("%")]
+            except ValueError:
+                continue
             if not cleaned_parts:
                 continue
             wrapped_exec = f"/usr/bin/cruor-aur run -- {' '.join(shlex.quote(p) for p in cleaned_parts)}"
@@ -467,11 +471,38 @@ def cmd_search(args: argparse.Namespace) -> int:
         return _bwrap_admin_bash(f"su - builder -c {shlex.quote('yay -Ss ' + ' '.join(shlex.quote(q) for q in args.query))}")
     query = urllib.request.quote(" ".join(args.query))
     url = f"https://aur.archlinux.org/rpc/v5/search/{query}"
-    with urllib.request.urlopen(url, timeout=15) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        print(f"cruor-aur: AUR search failed: {exc}", file=sys.stderr)
+        return 1
     for item in data.get("results", [])[:30]:
         print(f"aur/{item['Name']} {item['Version']} - {item.get('Description', '')}")
     return 0
+
+
+def cmd_clean(_args: argparse.Namespace) -> int:
+    require_root(sys.argv)
+    if not is_initialized():
+        print("cruor-aur: not initialized")
+        return 0
+    return _bwrap_admin_bash("pacman -Sc --noconfirm && rm -rf /home/builder/.cache/yay/* /tmp/*")
+
+
+APP_PRESETS: dict[str, list[str]] = {
+    "dev": ["neovim", "git", "ripgrep", "fd", "fzf", "jq", "tmux", "clang", "rustup"],
+    "gaming": ["gamemode", "mangohud", "gamescope", "discord"],
+    "audio": ["pavucontrol", "easyeffects", "audacity"],
+}
+
+
+def cmd_preset(args: argparse.Namespace) -> int:
+    name = args.name.lower()
+    if name not in APP_PRESETS:
+        print(f"error: unknown preset {name!r}. Available: {', '.join(sorted(APP_PRESETS))}", file=sys.stderr)
+        return 2
+    return cmd_install(argparse.Namespace(packages=APP_PRESETS[name], mirror=None))
 
 
 def cmd_list(_args: argparse.Namespace) -> int:
@@ -501,6 +532,26 @@ def cmd_shell(_args: argparse.Namespace) -> int:
     os.execvp("bwrap", _bwrap_cmd(["/bin/bash"], desktop=True))
 
 
+def _check_nvidia_abi_match(root: Path = ARCH_ROOT) -> None:
+    host_ver_file = Path("/sys/module/nvidia/version")
+    if not host_ver_file.is_file():
+        return
+    host_ver = host_ver_file.read_text(encoding="utf-8", errors="ignore").strip()
+    res = subprocess.run(
+        _bwrap_cmd(["pacman", "-Q", "nvidia-utils"], root=root, desktop=False),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        parts = res.stdout.strip().split()
+        if len(parts) >= 2 and host_ver not in parts[1]:
+            print(
+                f"cruor-aur: WARNING: container nvidia-utils ({parts[1]}) does not match host kernel driver ({host_ver})!",
+                file=sys.stderr,
+            )
+
+
 def cmd_session_install(args: argparse.Namespace) -> int:
     require_root(sys.argv)
     name = args.name.lower()
@@ -515,9 +566,10 @@ def cmd_session_install(args: argparse.Namespace) -> int:
 
     preset = SESSION_PRESETS[name]
     pkgs = preset["pkgs"]
-    rc = _bwrap_admin_bash(f"pacman -S --needed --noconfirm {' '.join(shlex.quote(p) for p in pkgs)}")
+    rc = _bwrap_admin_bash(f"pacman -Sy --noconfirm && pacman -S --needed --noconfirm {' '.join(shlex.quote(p) for p in pkgs)}")
     if rc != 0:
         return rc
+    _check_nvidia_abi_match()
 
     stype = preset["type"]
     dest_dir = WAYLAND_SESSION_DIR if stype == "wayland" else X11_SESSION_DIR
@@ -613,6 +665,13 @@ def main(argv: list[str] | None = None) -> int:
     p_se = sub.add_parser("session", help="Launch an installed session")
     p_se.add_argument("name")
     p_se.set_defaults(fn=cmd_session)
+
+    p_cl = sub.add_parser("clean", help="Clean container package and build caches")
+    p_cl.set_defaults(fn=cmd_clean)
+
+    p_pr = sub.add_parser("preset", help="Install preset package group (dev, gaming, audio)")
+    p_pr.add_argument("name", choices=sorted(APP_PRESETS))
+    p_pr.set_defaults(fn=cmd_preset)
 
     ns = parser.parse_args(raw)
     return int(ns.fn(ns))

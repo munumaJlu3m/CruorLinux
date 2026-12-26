@@ -24,6 +24,10 @@ fi
 mount -a -t noproc,nosysfs,nodevtmpfs
 mountpoint -q /tmp     || mount -t tmpfs tmpfs /tmp -o mode=1777,nosuid,nodev
 
+if [ -f /etc/cruor-restore-persist ] && command -v cruor-clean >/dev/null 2>&1; then
+    cruor-clean --restore-persist && rm -f /etc/cruor-restore-persist
+fi
+
 if [ ! -s /etc/ld.so.cache ] && command -v ldconfig >/dev/null 2>&1; then
     ldconfig || true
 fi
@@ -50,6 +54,10 @@ if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
 fi
 
+if [ -f /etc/nftables.conf ] && command -v nft >/dev/null 2>&1; then
+    nft -f /etc/nftables.conf >/dev/null 2>&1 || true
+fi
+
 if command -v udevd >/dev/null 2>&1; then
     udevd --daemon
     udevadm trigger --action=add --type=subsystems
@@ -63,7 +71,7 @@ _is_blacklisted() {
     norm="$(printf '%s' "$target" | tr '-' '_')"
     for f in /etc/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do
         [ -r "$f" ] || continue
-        while read -r kw m _; do
+        while read -r kw m _ || [ -n "$kw" ]; do
             [ "$kw" = "blacklist" ] || continue
             mnorm="$(printf '%s' "$m" | tr '-' '_')"
             [ "$mnorm" = "$norm" ] && return 0
@@ -75,27 +83,28 @@ _is_blacklisted() {
 if [ -d /etc/modules-load.d ] && command -v modprobe >/dev/null 2>&1; then
     for modfile in /etc/modules-load.d/*.conf; do
         [ -r "$modfile" ] || continue
-        while read -r mod; do
-            case "$mod" in ""|\#*) continue ;; esac
+        while IFS= read -r mod || [ -n "$mod" ]; do
+            mod="${mod%%#*}"
+            mod="$(printf '%s' "$mod" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [ -n "$mod" ] || continue
             _is_blacklisted "$mod" && continue
             modprobe -b "$mod" 2>/dev/null || true
         done < "$modfile"
     done
 fi
 
-mkdir -p /run/runit
+mkdir -p /run/runit /var/cache/cruor-pkg
 touch /run/utmp
 chmod 0664 /run/utmp
 rm -f /etc/runit/stopit /etc/runit/reboot
 
-if [ ! -d /var/cache/fontconfig ] && command -v fc-cache >/dev/null 2>&1; then
-    fc-cache -f >/dev/null 2>&1 || true
-fi
-
-if [ -d /home/cruor ] && id -u cruor >/dev/null 2>&1; then
-    if [ "$(stat -c '%u' /home/cruor)" != "$(id -u cruor)" ]; then
-        chown -R cruor:cruor /home/cruor
-    fi
+if [ -r /etc/passwd ]; then
+    awk -F: '$3 >= 1000 && $3 < 65000 && $6 ~ "^/home/" {print $3":"$4":"$6}' /etc/passwd | \
+    while IFS=: read -r uid gid hdir; do
+        if [ -d "$hdir" ] && [ "$(stat -c '%u' "$hdir" 2>/dev/null || echo "$uid")" != "$uid" ]; then
+            chown -R "${uid}:${gid}" "$hdir" || true
+        fi
+    done
 fi
 
 if command -v dmesg >/dev/null 2>&1; then

@@ -10,17 +10,29 @@ PERSIST_CONF="/etc/cruor-persist.conf"
 PERSIST_DIR="/persist"
 MODE="${1:-clean}"
 
+_copy_replace() {
+    local src="$1" dst="$2" tmp
+    mkdir -p "$(dirname "$dst")"
+    tmp="${dst}.cruor-sync-tmp"
+    rm -rf "$tmp"
+    cp -a "$src" "$tmp"
+    rm -rf "$dst"
+    mv "$tmp" "$dst"
+}
+
 sync_persist() {
     [ -f "$PERSIST_CONF" ] || return 0
     mountpoint -q "$PERSIST_DIR" 2>/dev/null || return 0
     while IFS= read -r rel || [ -n "$rel" ]; do
-        case "$rel" in
-            ""|\#*) continue ;;
-        esac
-        if [ -e "$rel" ]; then
+        rel="${rel%%#*}"
+        rel="$(printf '%s' "$rel" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [ -n "$rel" ] || continue
+        if [ -e "$rel" ] || [ -L "$rel" ]; then
             dst="${PERSIST_DIR}${rel}"
-            mkdir -p "$(dirname "$dst")"
-            cp -a "$rel" "$dst"
+            _copy_replace "$rel" "$dst"
+            if [ "$rel" = "/var/db/cruor" ]; then
+                rm -rf "$dst"/tx-backup-* "$dst"/lock 2>/dev/null || true
+            fi
         fi
     done < "$PERSIST_CONF"
 }
@@ -29,18 +41,21 @@ restore_persist() {
     [ -f "$PERSIST_CONF" ] || return 0
     mountpoint -q "$PERSIST_DIR" 2>/dev/null || return 0
     while IFS= read -r rel || [ -n "$rel" ]; do
-        case "$rel" in
-            ""|\#*) continue ;;
-        esac
+        rel="${rel%%#*}"
+        rel="$(printf '%s' "$rel" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [ -n "$rel" ] || continue
         src="${PERSIST_DIR}${rel}"
-        if [ -e "$src" ]; then
-            mkdir -p "$(dirname "$rel")"
-            cp -a "$src" "$rel"
+        if [ -e "$src" ] || [ -L "$src" ]; then
+            _copy_replace "$src" "$rel"
         fi
     done < "$PERSIST_CONF"
 }
 
 case "$MODE" in
+    --sync-persist)
+        sync_persist
+        exit 0
+        ;;
     --restore-persist)
         restore_persist
         exit 0
@@ -56,7 +71,7 @@ case "$MODE" in
         if [ -f /etc/cruor-world ]; then
             cruor-pkg autoremove || true
         fi
-        rm -rf /var/cache/* /var/tmp/* /var/db/cruor/cache/* 2>/dev/null || true
+        rm -rf /var/cache/cruor-pkg /var/tmp/* 2>/dev/null || true
         find /var/log -type f -size +2M -exec truncate -s 0 {} + 2>/dev/null || true
         if command -v cruor-snap >/dev/null 2>&1; then
             cruor-snap prune || true
@@ -65,7 +80,7 @@ case "$MODE" in
         echo "cruor-clean: done"
         ;;
     *)
-        echo "Usage: cruor-clean [--dry-run|--restore-persist]" >&2
+        echo "Usage: cruor-clean [--dry-run|--sync-persist|--restore-persist]" >&2
         exit 2
         ;;
 esac

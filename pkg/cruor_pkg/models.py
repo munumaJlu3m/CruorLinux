@@ -39,6 +39,30 @@ def validate_relpath(relpath: str) -> str:
     return pure.as_posix()
 
 
+_USRMERGE_PREFIXES = (
+    ("bin/", "usr/bin/"),
+    ("sbin/", "usr/sbin/"),
+    ("lib/", "usr/lib/"),
+    ("lib32/", "usr/lib32/"),
+    ("lib64/", "usr/lib/"),
+    ("usr/lib64/", "usr/lib/"),
+)
+
+
+def normalize_usrmerge_path(relpath: str, sbin_merged: bool = False) -> str:
+    """Map top-level usrmerge alias paths to their canonical usr/ equivalents."""
+    clean = relpath.removeprefix("./").lstrip("/")
+    for src, dst in _USRMERGE_PREFIXES:
+        if clean.startswith(src):
+            mapped = dst + clean[len(src):]
+            if sbin_merged and mapped.startswith("usr/sbin/"):
+                return "usr/bin/" + mapped[len("usr/sbin/"):]
+            return mapped
+    if sbin_merged and clean.startswith("usr/sbin/"):
+        return "usr/bin/" + clean[len("usr/sbin/"):]
+    return clean
+
+
 def _parse_list(raw: str) -> list[str]:
     return [tok for tok in raw.split() if tok]
 
@@ -58,6 +82,7 @@ class PkgInfo:
     provides: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     triggers: list[str] = field(default_factory=list)
+    conffiles: list[str] = field(default_factory=list)
     size: int = 0
     build_date: str = ""
 
@@ -68,6 +93,7 @@ class PkgInfo:
             raise VerificationError(f"Invalid package version: {self.version!r}")
         if self.pkgtype not in {"source", "repack", "meta"}:
             raise VerificationError(f"Invalid pkgtype: {self.pkgtype!r}")
+        self.conffiles = [validate_relpath(p) for p in self.conffiles]
 
     @property
     def full_version(self) -> str:
@@ -90,6 +116,7 @@ class PkgInfo:
             f"provides = {' '.join(self.provides)}",
             f"conflicts = {' '.join(self.conflicts)}",
             f"triggers = {' '.join(self.triggers)}",
+            f"conffiles = {' '.join(self.conffiles)}",
             f"size = {self.size}",
             f"build_date = {self.build_date}",
         ]
@@ -124,6 +151,7 @@ class PkgInfo:
             provides=_parse_list(kv.get("provides", "")),
             conflicts=_parse_list(kv.get("conflicts", "")),
             triggers=_parse_list(kv.get("triggers", "")),
+            conffiles=_parse_list(kv.get("conffiles", "") or kv.get("backup", "")),
             size=int(kv.get("size", "0")),
             build_date=kv.get("build_date", ""),
         )
@@ -141,6 +169,7 @@ class PkgInfo:
             "provides": list(self.provides),
             "conflicts": list(self.conflicts),
             "triggers": list(self.triggers),
+            "conffiles": list(self.conffiles),
             "size": self.size,
             "build_date": self.build_date,
         }
@@ -159,6 +188,7 @@ class PkgInfo:
             provides=list(data.get("provides", [])),
             conflicts=list(data.get("conflicts", [])),
             triggers=list(data.get("triggers", [])),
+            conffiles=list(data.get("conffiles", data.get("backup", []))),
             size=int(data.get("size", 0)),
             build_date=data.get("build_date", ""),
         )

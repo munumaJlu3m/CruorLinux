@@ -51,10 +51,10 @@ if targets:
     for p in targets:
         batch.append(str(p))
         if len(batch) >= 200:
-            subprocess.run(["zstd", "-q", "-T0", "--rm", *batch], check=True)
+            subprocess.run(["zstd", "-q", "-T0", "-19", "--rm", *batch], check=True)
             batch.clear()
     if batch:
-        subprocess.run(["zstd", "-q", "-T0", "--rm", *batch], check=True)
+        subprocess.run(["zstd", "-q", "-T0", "-19", "--rm", *batch], check=True)
 
 for link in symlinks:
     if link.name.endswith(".zst"):

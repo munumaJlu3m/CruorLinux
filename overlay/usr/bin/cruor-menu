@@ -1,0 +1,90 @@
+#!/bin/sh
+set -eu
+
+if ! command -v fuzzel >/dev/null 2>&1; then
+    echo "cruor-menu: fuzzel is required" >&2
+    exit 1
+fi
+
+pick() {
+    fuzzel --dmenu -p "$1> "
+}
+
+menu_wifi() {
+    command -v iwctl >/dev/null 2>&1 || return 0
+    dev="$(iwctl device list 2>/dev/null | awk '/station/ {print $2; exit}')"
+    [ -n "$dev" ] || return 0
+    iwctl station "$dev" scan >/dev/null 2>&1 || true
+    nets="$(iwctl station "$dev" get-networks 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | awk 'NR>4 && NF {print $1}' || true)"
+    ssid="$(printf '%s\n' "$nets" | pick "Wi-Fi")"
+    [ -n "$ssid" ] || return 0
+    if ! iwctl station "$dev" connect "$ssid" >/dev/null 2>&1; then
+        pw="$(printf '' | pick "Passphrase")"
+        [ -n "$pw" ] && iwctl --passphrase "$pw" station "$dev" connect "$ssid"
+    fi
+}
+
+menu_bt() {
+    command -v bluetoothctl >/dev/null 2>&1 || return 0
+    choice="$(bluetoothctl devices 2>/dev/null | pick "Bluetooth")"
+    mac="$(printf '%s' "$choice" | awk '{print $2}')"
+    [ -n "$mac" ] && bluetoothctl connect "$mac"
+}
+
+menu_audio() {
+    command -v wpctl >/dev/null 2>&1 || return 0
+    sink="$(wpctl status 2>/dev/null | sed -n '/Sinks:/,/Sources:/p' | grep -E '^\s*[│*]?\s*[0-9]+\.' | pick "Audio")"
+    id="$(printf '%s' "$sink" | grep -oE '[0-9]+' | head -n1)"
+    [ -n "$id" ] && wpctl set-default "$id"
+}
+
+menu_usb() {
+    dev="$(lsblk -rpo NAME,SIZE,LABEL,MOUNTPOINT,TYPE | awk '$5=="part" && $4=="" {print $1 " (" $2 ") " $3}' | pick "Mount")"
+    part="$(printf '%s' "$dev" | awk '{print $1}')"
+    [ -n "$part" ] || return 0
+    name="$(basename "$part")"
+    mp="/mnt/$name"
+    doas /bin/sh -c "mkdir -p '$mp' && mount '$part' '$mp'"
+    command -v notify-send >/dev/null 2>&1 && notify-send "Mounted $part" "$mp" || true
+}
+
+menu_theme() {
+    command -v cruor-theme >/dev/null 2>&1 || return 0
+    th="$(ls -1 /usr/share/cruor-wm/themes/*.conf 2>/dev/null | xargs -n1 basename | sed 's/\.conf$//' | pick "Theme")"
+    [ -n "$th" ] && cruor-theme "$th"
+}
+
+menu_power() {
+    action="$(printf 'powersave\nbalanced\nperformance\n---\nlock\nreboot\npoweroff\n' | pick "Power")"
+    case "$action" in
+        powersave|balanced|performance) cruor-power "$action" ;;
+        lock) command -v swaylock >/dev/null 2>&1 && exec swaylock ;;
+        reboot) exec doas /sbin/reboot ;;
+        poweroff) exec doas /sbin/poweroff ;;
+    esac
+}
+
+menu_gpu() {
+    action="$(printf 'status\non\noff\noff --kill\n' | pick "GPU")"
+    case "$action" in
+        status) foot -e sh -c 'gpu-status; echo; read -r _' ;;
+        on) gpu-on ;;
+        off) gpu-off ;;
+        "off --kill") gpu-off --kill ;;
+    esac
+}
+
+choice="$(printf 'Wi-Fi\nBluetooth\nAudio Output\nMount USB\nScreenshot\nTheme\nGPU\nPower\n' | pick "Cruor")"
+case "$choice" in
+    "Wi-Fi") menu_wifi ;;
+    "Bluetooth") menu_bt ;;
+    "Audio Output") menu_audio ;;
+    "Mount USB") menu_usb ;;
+    "Screenshot")
+        if command -v grim >/dev/null 2>&1 && command -v slurp >/dev/null 2>&1; then
+            grim -g "$(slurp)" - | wl-copy
+        fi ;;
+    "Theme") menu_theme ;;
+    "GPU") menu_gpu ;;
+    "Power") menu_power ;;
+esac

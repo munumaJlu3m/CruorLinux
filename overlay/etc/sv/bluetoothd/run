@@ -1,4 +1,10 @@
 #!/bin/sh
 sv check dbus >/dev/null 2>&1 || exit 1
 [ -d /sys/class/bluetooth ] || modprobe -q btusb 2>/dev/null || true
+if [ ! -d /sys/class/bluetooth ] || [ -z "$(ls -A /sys/class/bluetooth 2>/dev/null)" ]; then
+    if command -v pause >/dev/null 2>&1; then
+        exec pause
+    fi
+    exec sleep 86400
+fi
 exec /usr/libexec/bluetooth/bluetoothd -n

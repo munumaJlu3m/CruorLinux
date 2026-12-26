@@ -10,6 +10,10 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm control --exit 2>/dev/null || true
 fi
 
+if command -v cruor-clean >/dev/null 2>&1; then
+    cruor-clean --sync-persist >/dev/null 2>&1 || true
+fi
+
 sync
 swapoff -a 2>/dev/null || true
 umount -a -r -t nosysfs,noproc,nodevtmpfs,notmpfs 2>/dev/null || true

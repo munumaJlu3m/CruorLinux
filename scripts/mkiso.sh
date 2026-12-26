@@ -17,7 +17,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-for tool in mksquashfs cpio zstd gzip mkfs.fat mcopy mmd truncate; do
+for tool in mksquashfs cpio zstd gzip mkfs.fat mcopy mmd truncate limine; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: required host tool missing for mkiso: $tool" >&2
         exit 1
@@ -74,7 +74,7 @@ fi
 cp -a "$CRUOR_ROOT/overlay"/. "$LIVE_ROOT/"
 sed -i "s|repo-glibc-x86_64|repo-${CRUOR_LIBC}-${CRUOR_ARCH}|g" "$LIVE_ROOT/etc/cruor-pkg.conf" || true
 [ -f "$LIVE_ROOT/etc/shadow" ] && chmod 0600 "$LIVE_ROOT/etc/shadow"
-for tool_bin in cruor-install cruor-snap cruor-clean cruor-check cruor-update gpu-on gpu-off; do
+for tool_bin in cruor-install cruor-snap cruor-clean cruor-check cruor-update cruor-ctl cruor-etc cruor-game cruor-power cruor-menu cruor-proton gpu-on gpu-off gpu-status; do
     [ -f "$LIVE_ROOT/usr/bin/$tool_bin" ] && chmod 0755 "$LIVE_ROOT/usr/bin/$tool_bin"
 done
 chmod +x "$LIVE_ROOT/etc/runit"/{1,2,3,ctrlaltdel}
@@ -115,7 +115,7 @@ echo "[mkiso] 2/5 Building minimal BusyBox Live initramfs..."
 mkdir -p "$INITRAMFS_DIR"/{bin,dev,proc,sys,newroot,run/live/medium,run/live/rootfs,run/live/cow}
 cp -f "$BUSYBOX_BIN" "$INITRAMFS_DIR/bin/busybox"
 chmod 0755 "$INITRAMFS_DIR/bin/busybox"
-for cmd in sh ash mount umount mkdir sleep switch_root blkid ls cat mdev seq grep awk modprobe; do
+for cmd in sh ash mount umount mkdir sleep switch_root blkid ls cat mdev seq grep awk modprobe cp; do
     ln -sf busybox "$INITRAMFS_DIR/bin/$cmd"
 done
 
@@ -136,7 +136,7 @@ found=0
 i=0
 while [ "$i" -lt 40 ]; do
     mdev -s
-    for dev in /dev/sd* /dev/vd* /dev/nvme*n* /dev/sr*; do
+    for dev in /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk* /dev/sr*; do
         [ -b "$dev" ] || continue
         bname="${dev#/dev/}"
         if [ -r "/sys/block/${bname}/size" ] && [ "$(cat "/sys/block/${bname}/size" 2>/dev/null || echo 0)" -eq 0 ]; then
@@ -159,16 +159,34 @@ if [ "$found" -ne 1 ]; then
     exec /bin/sh
 fi
 
-mount -t squashfs -o loop,ro "$SQFS" /run/live/rootfs
+TORAM=0
+for arg in $(cat /proc/cmdline); do
+    [ "$arg" = "toram" ] && TORAM=1
+done
+
+if [ "$TORAM" -eq 1 ]; then
+    echo ">>> CruorLinux Live: copying SquashFS into RAM..."
+    mkdir -p /run/live/toram
+    mount -t tmpfs -o size=80% tmpfs /run/live/toram
+    cp "$SQFS" /run/live/toram/filesystem.squashfs
+    mount -t squashfs -o loop,ro /run/live/toram/filesystem.squashfs /run/live/rootfs
+    umount "$MED" 2>/dev/null || true
+else
+    mount -t squashfs -o loop,ro "$SQFS" /run/live/rootfs
+fi
 mount -t tmpfs -o size=60% tmpfs /run/live/cow
 mkdir -p /run/live/cow/upper /run/live/cow/work
 mount -t overlay overlay -o lowerdir=/run/live/rootfs,upperdir=/run/live/cow/upper,workdir=/run/live/cow/work /newroot
 
-# Keep /run/live persistent inside newroot (/run tmpfs so runit/1 preserves it via mountpoint check)
 mkdir -p /newroot/run
 mount -t tmpfs -o mode=0755,nosuid,nodev run /newroot/run
 mkdir -p /newroot/run/live/medium /newroot/run/live/rootfs /newroot/run/live/cow
-mount --move "$MED" /newroot/run/live/medium
+if [ "$TORAM" -eq 1 ]; then
+    mkdir -p /newroot/run/live/toram
+    mount --move /run/live/toram /newroot/run/live/toram
+else
+    mount --move "$MED" /newroot/run/live/medium
+fi
 mount --move /run/live/rootfs /newroot/run/live/rootfs
 mount --move /run/live/cow /newroot/run/live/cow
 
@@ -194,11 +212,12 @@ db = root / "var" / "db" / "cruor" / "installed"
 if db.is_dir():
     for files_txt in db.glob("*/FILES"):
         for line in files_txt.read_text(encoding="utf-8", errors="ignore").splitlines():
-            parts = line.split(" ", 4)
-            if len(parts) >= 3 and parts[1] == "f":
-                mode = parts[2]
+            parts = line.split("\t")
+            if len(parts) == 6 and parts[0] == "f":
+                mode = parts[1]
+                relpath = parts[5].replace("\\\\", "\\").replace("\\t", "\t").replace("\\n", "\n")
                 if len(mode) == 4 and mode[0] in ("2", "4", "6", "7"):
-                    p = root / parts[0]
+                    p = root / relpath
                     if p.is_file() and not p.is_symlink():
                         os.chmod(p, int(mode, 8))
 PY
@@ -221,6 +240,12 @@ default_entry: 1
 ${UCODE_LINES}    module_path: boot():/boot/initramfs.img
     cmdline: quiet console=tty0 console=ttyS0,115200
 
+/CruorLinux Live (Copy to RAM)
+    protocol: linux
+    path: boot():/boot/vmlinuz-cruor
+${UCODE_LINES}    module_path: boot():/boot/initramfs.img
+    cmdline: quiet toram console=tty0 console=ttyS0,115200
+
 /CruorLinux Live (Verbose Debug)
     protocol: linux
     path: boot():/boot/vmlinuz-cruor
@@ -233,7 +258,7 @@ echo "[mkiso] 5/5 Writing UEFI+BIOS hybrid ISO via xorriso..."
 mkdir -p "$CRUOR_OUT_DIR"
 rm -f "$OUT_ISO"
 
-# Build inside chroot using Cruor's compiled xorriso & limine binary
+# Build ISO inside chroot using Cruor's compiled xorriso, then install BIOS stage on host
 "$CRUOR_ROOT/scripts/enter-chroot.sh" bash -c "
 set -euo pipefail
 /usr/bin/xorriso -as mkisofs \
@@ -245,8 +270,9 @@ set -euo pipefail
     -efi-boot-part --efi-boot-image --protective-msdos-label \
     '/cruor/${WORK#"$CRUOR_ROOT"/}/iso' \
     -o '/cruor/${OUT_ISO#"$CRUOR_ROOT"/}' >/dev/null
-limine bios-install '/cruor/${OUT_ISO#"$CRUOR_ROOT"/}' >/dev/null 2>&1 || true
 "
+limine bios-install "$OUT_ISO"
+(cd "$(dirname "$OUT_ISO")" && sha256sum "$(basename "$OUT_ISO")" > "$(basename "$OUT_ISO").sha256")
 
 rm -rf "$WORK"
 ls -lh "$OUT_ISO"

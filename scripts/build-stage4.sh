@@ -132,8 +132,6 @@ STAGE4_PACKAGES=(
     st
     xorg-server
     xf86-input-libinput
-    ell
-    iwd
     bluez
     foot
     fuzzel

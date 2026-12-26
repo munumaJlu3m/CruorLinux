@@ -555,6 +555,172 @@ package() {
         remove_from_world(root, ["app"])
         self.assertEqual(read_world(root), ["liborphan"])
 
+    def test_conffiles_cruornew_and_mode_verify(self) -> None:
+        repo = self.tmp / "crepo"
+        root = self.tmp / "croot"
+        db = CruorDB(root)
+
+        s1 = self.tmp / "cfg1"
+        (s1 / "etc").mkdir(parents=True)
+        (s1 / "usr" / "bin").mkdir(parents=True)
+        (s1 / "etc" / "app.conf").write_text("mode=default\n", encoding="utf-8")
+        (s1 / "usr" / "bin" / "suidtool").write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(s1 / "usr" / "bin" / "suidtool", 0o4755)
+        a1 = pack_package(
+            s1,
+            PkgInfo(name="cfgpkg", version="1.0", conffiles=["etc/app.conf"]),
+            repo,
+        )
+        db.install_archive(a1)
+        self.assertEqual(db.verify_package("cfgpkg"), [])
+
+        # Modify conffile as user; non-strict verify ignores SHA change, mode tamper fails
+        (root / "etc" / "app.conf").write_text("mode=custom\n", encoding="utf-8")
+        self.assertEqual(db.verify_package("cfgpkg"), [])
+        self.assertTrue(any("SHA-256 mismatch" in x for x in db.verify_package("cfgpkg", strict=True)))
+
+        os.chmod(root / "usr" / "bin" / "suidtool", 0o0755)
+        self.assertTrue(any("mode mismatch" in x for x in db.verify_package("cfgpkg")))
+        os.chmod(root / "usr" / "bin" / "suidtool", 0o4755)
+
+        # Upgrade with new upstream conffile -> preserves user file and writes .cruornew
+        s2 = self.tmp / "cfg2"
+        (s2 / "etc").mkdir(parents=True)
+        (s2 / "usr" / "bin").mkdir(parents=True)
+        (s2 / "etc" / "app.conf").write_text("mode=v2\n", encoding="utf-8")
+        (s2 / "usr" / "bin" / "suidtool").write_text("#!/bin/sh\n#v2\n", encoding="utf-8")
+        os.chmod(s2 / "usr" / "bin" / "suidtool", 0o4755)
+        a2 = pack_package(
+            s2,
+            PkgInfo(name="cfgpkg", version="2.0", conffiles=["etc/app.conf"]),
+            repo,
+        )
+        db.install_archive(a2)
+        self.assertEqual((root / "etc" / "app.conf").read_text(encoding="utf-8"), "mode=custom\n")
+        self.assertEqual((root / "etc" / "app.conf.cruornew").read_text(encoding="utf-8"), "mode=v2\n")
+        self.assertIn("etc/app.conf.cruornew", db.last_cruornew)
+
+        # Unmodified conffile gets replaced cleanly without .cruornew
+        (root / "etc" / "app.conf.cruornew").unlink()
+        (root / "etc" / "app.conf").write_text("mode=v2\n", encoding="utf-8")
+        s3 = self.tmp / "cfg3"
+        (s3 / "etc").mkdir(parents=True)
+        (s3 / "etc" / "app.conf").write_text("mode=v3\n", encoding="utf-8")
+        a3 = pack_package(s3, PkgInfo(name="cfgpkg", version="3.0", conffiles=["etc/app.conf"]), repo)
+        db.install_archive(a3)
+        self.assertEqual((root / "etc" / "app.conf").read_text(encoding="utf-8"), "mode=v3\n")
+        self.assertFalse((root / "etc" / "app.conf.cruornew").exists())
+
+    def test_usrmerge_conflicts_and_hardlinks_and_versions(self) -> None:
+        from cruor_pkg.repack import compare_versions
+        from cruor_pkg.repo import load_index
+
+        self.assertLess(compare_versions("1.0rc1", "1", "1.0", "1"), 0)
+        self.assertLess(compare_versions("1.0alpha1", "1", "1.0beta1", "1"), 0)
+        self.assertLess(compare_versions("1.0beta1", "1", "1.0rc1", "1"), 0)
+        self.assertGreater(compare_versions("1:1.0", "1", "9.9", "1"), 0)
+        self.assertGreater(compare_versions("1.10", "1", "1.9", "1"), 0)
+
+        repo = self.tmp / "vrepo"
+        st1 = self.tmp / "v1"
+        (st1 / "lib").mkdir(parents=True)
+        (st1 / "lib" / "shared.so").write_text("1", encoding="utf-8")
+        p1 = pack_package(st1, PkgInfo(name="u1", version="1.9"), repo)
+        pack_package(st1, PkgInfo(name="u1", version="1.10"), repo)
+
+        idx = load_index(repo)
+        self.assertEqual(idx["u1"][0].version, "1.10")
+
+        st2 = self.tmp / "v2"
+        (st2 / "usr" / "lib").mkdir(parents=True)
+        (st2 / "usr" / "lib" / "shared.so").write_text("2", encoding="utf-8")
+        p2 = pack_package(st2, PkgInfo(name="u2", version="1.0"), repo)
+
+        st3 = self.tmp / "v3"
+        (st3 / "usr" / "lib" / "shared.so").mkdir(parents=True)
+        (st3 / "usr" / "lib" / "shared.so" / "inside").write_text("3", encoding="utf-8")
+        p3 = pack_package(st3, PkgInfo(name="u3", version="1.0"), repo)
+
+        root = self.tmp / "uroot"
+        (root / "usr" / "lib").mkdir(parents=True)
+        (root / "lib").symlink_to("usr/lib")
+        db = CruorDB(root)
+        db.install_archive(p1)
+        with self.assertRaises(PackageConflictError):
+            db.install_archive(p2)
+        with self.assertRaises(PackageConflictError):
+            db.install_archive(p3)
+
+        # Forward-referenced hardlink extraction
+        import io
+        import subprocess
+        import tarfile
+
+        hl_tar = self.tmp / "hl.tar"
+        with tarfile.open(hl_tar, "w") as tf:
+            pi = PkgInfo(name="hlpkg", version="1.0").to_pkginfo_text().encode()
+            ti = tarfile.TarInfo(".cruor/PKGINFO")
+            ti.size = len(pi)
+            tf.addfile(ti, io.BytesIO(pi))
+
+            fl = (
+                "f\t0644\t-\t3\t\tusr/share/target.txt\n"
+                "f\t0644\t-\t3\t\tusr/share/aaa-link.txt\n"
+            ).encode()
+            ti2 = tarfile.TarInfo(".cruor/FILES")
+            ti2.size = len(fl)
+            tf.addfile(ti2, io.BytesIO(fl))
+
+            lnk = tarfile.TarInfo("usr/share/aaa-link.txt")
+            lnk.type = tarfile.LNKTYPE
+            lnk.linkname = "usr/share/target.txt"
+            tf.addfile(lnk)
+
+            data = b"abc"
+            td = tarfile.TarInfo("usr/share/target.txt")
+            td.size = len(data)
+            td.mode = 0o644
+            tf.addfile(td, io.BytesIO(data))
+
+        hl_pkg = self.tmp / "hlpkg-1.0-1-x86_64-glibc.cruor.tar.zst"
+        subprocess.run(["zstd", "-q", str(hl_tar), "-o", str(hl_pkg)], check=True)
+        hl_root = self.tmp / "hlroot"
+        CruorDB(hl_root).install_archive(hl_pkg, check_deps=False)
+        self.assertEqual((hl_root / "usr" / "share" / "aaa-link.txt").read_bytes(), b"abc")
+        self.assertEqual(
+            os.stat(hl_root / "usr" / "share" / "aaa-link.txt").st_ino,
+            os.stat(hl_root / "usr" / "share" / "target.txt").st_ino,
+        )
+
+    def test_cli_world_provides_owns_why_history_and_missing_repo(self) -> None:
+        from cruor_pkg.cli import main as cli_main
+        from cruor_pkg.db import read_world
+
+        repo = self.tmp / "clirepo"
+        root = self.tmp / "cliroot"
+        (root / "etc").mkdir(parents=True)
+        (root / "etc" / "cruor-world").write_text("", encoding="utf-8")
+
+        s_real = self.tmp / "sreal"
+        (s_real / "usr" / "bin").mkdir(parents=True)
+        (s_real / "usr" / "bin" / "myreal").write_text("ok", encoding="utf-8")
+        pack_package(s_real, PkgInfo(name="real-pkg", version="1.0", provides=["virt-alias"]), repo)
+        build_index(repo)
+
+        rc = cli_main(["pkg", "install", "virt-alias", "--root", str(root), "--repo", str(repo)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(read_world(root), ["real-pkg"])
+        self.assertEqual(cli_main(["pkg", "owns", "/usr/bin/myreal", "--root", str(root)]), 0)
+        self.assertEqual(cli_main(["pkg", "why", "real-pkg", "--root", str(root)]), 0)
+        self.assertEqual(cli_main(["pkg", "history", "--root", str(root)]), 0)
+        self.assertEqual(cli_main(["pkg", "undo", "--root", str(root)]), 0)
+        self.assertNotIn("real-pkg", CruorDB(root).list_installed())
+
+        # _resolve_repo_source must handle RecipeError cleanly without traceback
+        with patch("cruor_pkg.cli.find_project_root", side_effect=__import__("cruor_pkg.models", fromlist=["RecipeError"]).RecipeError("missing")):
+            rc_err = cli_main(["pkg", "install", "something", "--root", str(root)])
+            self.assertEqual(rc_err, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

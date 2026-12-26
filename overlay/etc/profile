@@ -9,6 +9,12 @@ if [ -d /sys/module/nvidia_drm ]; then
     export GBM_BACKEND="${GBM_BACKEND:-nvidia-drm}"
     export __GLX_VENDOR_LIBRARY_NAME="${__GLX_VENDOR_LIBRARY_NAME:-nvidia}"
 fi
+if [ -d /etc/profile.d ]; then
+    for _p in /etc/profile.d/*.sh; do
+        [ -r "$_p" ] && . "$_p"
+    done
+    unset _p
+fi
 if [ "$(id -u)" -eq 0 ]; then
     export PS1='\u@\h:\w# '
 else

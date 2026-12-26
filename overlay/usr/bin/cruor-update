@@ -6,44 +6,106 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-echo "[cruor-update] 1/5 Saving rollback snapshot (max 2 states)..."
-if command -v cruor-snap >/dev/null 2>&1 && mountpoint -q /.snapshots 2>/dev/null; then
-    cruor-snap save-prev || true
-fi
-
 if grep -q ' /boot ' /etc/fstab 2>/dev/null && ! mountpoint -q /boot; then
-    mount /boot || true
+    mount /boot
 fi
 
-if [ -f /boot/vmlinuz-cruor ]; then
-    cp -f /boot/vmlinuz-cruor /boot/vmlinuz-cruor.prev || true
-fi
+HAS_UPDATES="$(python3 - <<'PY'
+import sys
+from pathlib import Path
+try:
+    from cruor_pkg.cli import _resolve_pubkey, _resolve_repo_source
+    from cruor_pkg.db import CruorDB
+    from cruor_pkg.repack import is_newer_version
+    from cruor_pkg.repo import load_index
 
-echo "[cruor-update] 2/5 Upgrading system packages & kernel..."
-cruor-pkg upgrade "$@"
+    root = Path("/")
+    repo = _resolve_repo_source("", root, "glibc", "x86_64")
+    repo_map = load_index(repo, pubkey=_resolve_pubkey(root))
+    installed = CruorDB(root).list_installed()
+    pending = [
+        n for n, cur in installed.items()
+        if n in repo_map and is_newer_version(repo_map[n][0].version, repo_map[n][0].release, cur.version, cur.release)
+    ]
+    print("yes" if pending else "no")
+except Exception as exc:
+    print(f"err:{exc}", file=sys.stderr)
+    print("unknown")
+PY
+)"
+
+FAILED_STEPS=()
+
+if [ "$HAS_UPDATES" = "yes" ]; then
+    echo "[cruor-update] 1/5 Saving rollback snapshot (max 2 states)..."
+    if command -v cruor-snap >/dev/null 2>&1 && mountpoint -q /.snapshots 2>/dev/null; then
+        cruor-snap save-prev
+    fi
+    if [ -f /boot/vmlinuz-cruor ]; then
+        cp -f /boot/vmlinuz-cruor /boot/vmlinuz-cruor.prev
+    fi
+
+    echo "[cruor-update] 2/5 Upgrading system packages & kernel..."
+    cruor-pkg upgrade "$@"
+    if mountpoint -q /boot 2>/dev/null || [ -d /boot ]; then
+        date -u +"%Y-%m-%dT%H:%M:%SZ" > /boot/.cruor-boot-pending || true
+    fi
+else
+    echo "[cruor-update] 1/5 System packages up to date; preserving existing rollback snapshot."
+fi
 
 echo "[cruor-update] 3/5 Checking upstream apps..."
-cruor-pkg sync-upstream || true
+if ! cruor-pkg sync-upstream; then
+    FAILED_STEPS+=("sync-upstream")
+fi
 
 if command -v flatpak >/dev/null 2>&1; then
     echo "[cruor-update] 4/5 Updating Flatpak applications..."
-    flatpak update -y || true
+    if ! flatpak update -y; then
+        FAILED_STEPS+=("flatpak")
+    fi
 fi
 
 if command -v cruor-aur >/dev/null 2>&1 && [ -f /var/lib/cruor-arch/.cruor-aur-ready ]; then
     echo "[cruor-update] Updating AUR layer..."
-    cruor-aur update || true
+    if ! cruor-aur update; then
+        FAILED_STEPS+=("cruor-aur")
+    fi
 fi
 
 if command -v depmod >/dev/null 2>&1 && [ -d /usr/lib/modules ]; then
     for kdir in /usr/lib/modules/*; do
-        [ -d "$kdir" ] && depmod "$(basename "$kdir")" 2>/dev/null || true
+        [ -d "$kdir" ] && depmod "$(basename "$kdir")"
     done
+fi
+
+if [ -d /usr/lib/modules ] && command -v modinfo >/dev/null 2>&1; then
+    latest_k="$(ls -1 /usr/lib/modules 2>/dev/null | sort -V | tail -n1 || true)"
+    if [ -n "$latest_k" ]; then
+        nv_ko="$(find "/usr/lib/modules/$latest_k" -name 'nvidia.ko*' 2>/dev/null | head -n1 || true)"
+        if [ -n "$nv_ko" ]; then
+            vermagic="$(modinfo -F vermagic "$nv_ko" 2>/dev/null | awk '{print $1}' || true)"
+            if [ -n "$vermagic" ] && [ "$vermagic" != "$latest_k" ]; then
+                echo "[cruor-update] WARNING: NVIDIA module ABI mismatch ($vermagic != $latest_k)!" >&2
+                FAILED_STEPS+=("nvidia-abi")
+            fi
+        elif [ -d /var/db/cruor/installed/nvidia-open ]; then
+            echo "[cruor-update] WARNING: nvidia-open installed but nvidia.ko missing for kernel $latest_k!" >&2
+            FAILED_STEPS+=("nvidia-abi")
+        fi
+    fi
 fi
 
 echo "[cruor-update] 5/5 Cleaning caches & enforcing manifest..."
 if command -v cruor-clean >/dev/null 2>&1; then
-    cruor-clean || true
+    if ! cruor-clean; then
+        FAILED_STEPS+=("cruor-clean")
+    fi
+fi
+
+if [ "${#FAILED_STEPS[@]}" -gt 0 ]; then
+    echo "[cruor-update] Completed with failures: ${FAILED_STEPS[*]}" >&2
+    exit 1
 fi
 
 echo "[cruor-update] Done! Reboot if kernel or GPU drivers changed."

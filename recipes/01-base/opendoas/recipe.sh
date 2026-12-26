@@ -1,6 +1,7 @@
 pkgname="opendoas"
 pkgver="6.8.2"
-pkgrel="1"
+pkgrel="2"
+conffiles="etc/doas.conf"
 pkgdesc="Portable OpenBSD doas utility for clean privilege escalation"
 pkgtype="source"
 arch="x86_64"

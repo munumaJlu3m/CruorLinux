@@ -1,9 +1,9 @@
-"""Client-side upstream binary repackaging (ungoogled-chromium, steam, etc.)."""
+"""Client-side upstream binary repackaging (ungoogled-chromium, firefox, steam)."""
 
 from __future__ import annotations
 
 import json
-import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,44 +11,44 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from .archive import pack_package
+from .archive import pack_package, pick_staging_dir, sha256_file
 from .db import CruorDB
 from .models import PkgInfo, VerificationError
 
-STEAM_DEFAULT_DEPENDS = [
-    "glibc", "glibc-32bit", "gcc-libs", "gcc-libs-32bit", "bash", "python",
-    "tar", "xz", "xz-32bit", "bzip2", "bzip2-32bit", "zlib-ng", "zlib-ng-32bit",
-    "zstd", "zstd-32bit", "curl", "coreutils", "expat", "expat-32bit",
-    "libffi", "libffi-32bit", "libxml2", "libxml2-32bit", "pcre2", "pcre2-32bit",
-    "libpng", "libpng-32bit", "ncurses", "ncurses-32bit", "libxcrypt",
-    "libxcrypt-32bit", "openssl", "openssl-32bit", "elfutils", "elfutils-32bit",
-    "util-linux", "util-linux-32bit", "eudev", "eudev-32bit", "pixman",
-    "pixman-32bit", "wayland", "wayland-32bit", "libpciaccess", "libpciaccess-32bit",
-    "libdrm", "libdrm-32bit", "libxau", "libxau-32bit", "libxdmcp",
-    "libxdmcp-32bit", "libxcb", "libxcb-32bit", "libx11", "libx11-32bit",
-    "libxext", "libxext-32bit", "libxi", "libxi-32bit", "libxfixes",
-    "libxfixes-32bit", "libxrender", "libxrender-32bit", "libxrandr",
-    "libxrandr-32bit", "libxcursor", "libxcursor-32bit", "libxxf86vm",
-    "libxxf86vm-32bit", "libxshmfence", "libxshmfence-32bit", "libxkbcommon",
-    "libxkbcommon-32bit", "libglvnd", "libglvnd-32bit", "mesa", "mesa-32bit",
-    "vulkan-loader", "vulkan-loader-32bit", "alsa-lib", "alsa-lib-32bit",
-    "pipewire", "pipewire-32bit", "dbus", "dbus-32bit", "freetype",
-    "freetype-32bit", "fontconfig", "fontconfig-32bit", "nspr", "nss",
-]
-
-CHROME_DEFAULT_DEPENDS = [
-    "glibc", "gcc-libs", "glib", "nspr", "nss", "at-spi2-core", "dbus",
-    "cups", "expat", "libxcb", "libxkbcommon", "alsa-lib", "mesa", "libx11",
-    "libxext", "cairo", "pango", "eudev", "libxcomposite", "libxdamage",
-    "libxfixes", "libxrandr", "dejavu-fonts",
-]
-
-FIREFOX_DEFAULT_DEPENDS = [
-    "glibc", "gcc-libs", "gtk3", "glib", "nspr", "nss", "dbus", "cairo",
-    "pango", "freetype", "fontconfig", "gdk-pixbuf", "alsa-lib", "libx11",
-    "libxext", "libxfixes", "libxi", "libxrandr", "libxcursor", "libxdamage",
-    "libxcomposite", "dejavu-fonts",
-]
+_FALLBACK_DEPENDS: dict[str, list[str]] = {
+    "steam": [
+        "glibc", "glibc-32bit", "gcc-libs", "gcc-libs-32bit", "bash", "python",
+        "tar", "xz", "xz-32bit", "bzip2", "bzip2-32bit", "zlib-ng", "zlib-ng-32bit",
+        "zstd", "zstd-32bit", "curl", "coreutils", "expat", "expat-32bit",
+        "libffi", "libffi-32bit", "libxml2", "libxml2-32bit", "pcre2", "pcre2-32bit",
+        "libpng", "libpng-32bit", "ncurses", "ncurses-32bit", "libxcrypt",
+        "libxcrypt-32bit", "openssl", "openssl-32bit", "elfutils", "elfutils-32bit",
+        "util-linux", "util-linux-32bit", "eudev", "eudev-32bit", "pixman",
+        "pixman-32bit", "wayland", "wayland-32bit", "libpciaccess", "libpciaccess-32bit",
+        "libdrm", "libdrm-32bit", "libxau", "libxau-32bit", "libxdmcp",
+        "libxdmcp-32bit", "libxcb", "libxcb-32bit", "libx11", "libx11-32bit",
+        "libxext", "libxext-32bit", "libxi", "libxi-32bit", "libxfixes",
+        "libxfixes-32bit", "libxrender", "libxrender-32bit", "libxrandr",
+        "libxrandr-32bit", "libxcursor", "libxcursor-32bit", "libxxf86vm",
+        "libxxf86vm-32bit", "libxshmfence", "libxshmfence-32bit", "libxkbcommon",
+        "libxkbcommon-32bit", "libglvnd", "libglvnd-32bit", "mesa", "mesa-32bit",
+        "vulkan-loader", "vulkan-loader-32bit", "alsa-lib", "alsa-lib-32bit",
+        "pipewire", "pipewire-32bit", "dbus", "dbus-32bit", "freetype",
+        "freetype-32bit", "fontconfig", "fontconfig-32bit", "nspr", "nss",
+    ],
+    "ungoogled-chromium": [
+        "glibc", "gcc-libs", "glib", "nspr", "nss", "at-spi2-core", "dbus",
+        "cups", "expat", "libxcb", "libxkbcommon", "alsa-lib", "mesa", "libx11",
+        "libxext", "cairo", "pango", "eudev", "libxcomposite", "libxdamage",
+        "libxfixes", "libxrandr", "dejavu-fonts",
+    ],
+    "firefox": [
+        "glibc", "gcc-libs", "gtk3", "glib", "nspr", "nss", "dbus", "cairo",
+        "pango", "freetype", "fontconfig", "gdk-pixbuf", "alsa-lib", "libx11",
+        "libxext", "libxfixes", "libxi", "libxrandr", "libxcursor", "libxdamage",
+        "libxcomposite", "dejavu-fonts",
+    ],
+}
 
 DEFAULT_UPSTREAMS = {
     "ungoogled-chromium": "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-portablelinux/releases/latest",
@@ -56,29 +56,104 @@ DEFAULT_UPSTREAMS = {
     "steam": "https://repo.steampowered.com/steam/archive/stable/steam_latest.deb",
 }
 
+_PRE_TAGS = {
+    "dev": -4,
+    "alpha": -3,
+    "a": -3,
+    "beta": -2,
+    "b": -2,
+    "pre": -1,
+    "rc": -1,
+}
+_TOKEN_RE = re.compile(r"(\d+|[A-Za-z]+)")
 
-def version_key(version: str, release: str = "1") -> tuple[tuple[int, int | str], ...]:
-    """Convert dotted version + release into a comparable sorting key."""
-    parts: list[tuple[int, int | str]] = []
-    for seg in f"{version}.{release}".replace("-", ".").replace("_", ".").split("."):
+
+def _default_depends(pkgname: str) -> list[str]:
+    recipe = Path(__file__).resolve().parents[2] / "recipes" / "05-repack" / pkgname / "recipe.sh"
+    if recipe.is_file():
+        res = subprocess.run(
+            ["bash", "-c", 'source "$1" && printf "%s\\n" "${depends[*]:-}"', "_", str(recipe)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.split()
+    return list(_FALLBACK_DEPENDS.get(pkgname, []))
+
+
+def _tokenize_ver(raw: str) -> list[tuple[int, int | str]]:
+    tokens: list[tuple[int, int | str]] = []
+    for seg in raw.replace("-", ".").replace("_", ".").split("."):
         if not seg:
             continue
-        if seg.isdigit():
-            parts.append((0, int(seg)))
-        else:
-            parts.append((1, seg))
-    return tuple(parts)
+        for match in _TOKEN_RE.findall(seg):
+            if match.isdigit():
+                tokens.append((1, int(match)))
+            else:
+                low = match.lower()
+                if low in _PRE_TAGS:
+                    tokens.append((0, _PRE_TAGS[low]))
+                else:
+                    tokens.append((2, low))
+    return tokens
+
+
+def _split_epoch(version: str) -> tuple[int, str]:
+    if ":" in version:
+        ep, rest = version.split(":", 1)
+        if ep.isdigit():
+            return int(ep), rest
+    return 0, version
+
+
+def version_key(version: str, release: str = "1") -> tuple:
+    """Return a comparable key handling Debian epochs and pre-release tags."""
+    epoch, ver_body = _split_epoch(version)
+    ver_tokens = _tokenize_ver(ver_body)
+    rel_tokens = _tokenize_ver(release)
+    # Pad stream comparison so a pre-release token (0, ...) sorts strictly below missing token (1, 0)
+    return (epoch, tuple(ver_tokens), tuple(rel_tokens))
+
+
+def _compare_token_streams(a: list[tuple[int, int | str]], b: list[tuple[int, int | str]]) -> int:
+    maxlen = max(len(a), len(b))
+    for i in range(maxlen):
+        ta = a[i] if i < len(a) else None
+        tb = b[i] if i < len(b) else None
+        if ta == tb:
+            continue
+        if ta is None:
+            return 1 if tb[0] == 0 else -1
+        if tb is None:
+            return -1 if ta[0] == 0 else 1
+        if ta[0] != tb[0]:
+            return -1 if ta[0] < tb[0] else 1
+        if ta[1] != tb[1]:
+            return -1 if ta[1] < tb[1] else 1
+    return 0
+
+
+def compare_versions(a_ver: str, a_rel: str, b_ver: str, b_rel: str) -> int:
+    ea, va = _split_epoch(a_ver)
+    eb, vb = _split_epoch(b_ver)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    vc = _compare_token_streams(_tokenize_ver(va), _tokenize_ver(vb))
+    if vc != 0:
+        return vc
+    return _compare_token_streams(_tokenize_ver(a_rel), _tokenize_ver(b_rel))
 
 
 def is_newer_version(cand_ver: str, cand_rel: str, cur_ver: str, cur_rel: str) -> bool:
     """Return True if candidate (ver, rel) is strictly newer than current (ver, rel)."""
-    return version_key(cand_ver, cand_rel) > version_key(cur_ver, cur_rel)
+    return compare_versions(cand_ver, cand_rel, cur_ver, cur_rel) > 0
 
 
 def _http_get_json(url: str) -> dict:
     req = urllib.request.Request(
         url,
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "cruor-pkg/0.2"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "cruor-pkg/0.3"},
     )
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
@@ -87,13 +162,34 @@ def _http_get_json(url: str) -> dict:
         raise VerificationError(f"Failed upstream query {url}: {exc}") from exc
 
 
+def _http_get_text(url: str) -> str | None:
+    req = urllib.request.Request(url, headers={"User-Agent": "cruor-pkg/0.3"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.read().decode("utf-8", errors="ignore")
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return None
+    except (urllib.error.URLError, OSError):
+        return None
+
+
 def _http_download(url: str, dest: Path) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": "cruor-pkg/0.2"})
+    req = urllib.request.Request(url, headers={"User-Agent": "cruor-pkg/0.3"})
     try:
         with urllib.request.urlopen(req, timeout=300) as resp, dest.open("wb") as fh:
             shutil.copyfileobj(resp, fh)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError) as exc:
         raise VerificationError(f"Failed upstream download {url}: {exc}") from exc
+
+
+def _verify_sha256(path: Path, expected: str, label: str) -> None:
+    clean = expected.removeprefix("sha256:").strip().lower()
+    if len(clean) != 64:
+        return
+    actual = sha256_file(path).lower()
+    if actual != clean:
+        raise VerificationError(f"SHA-256 mismatch for {label}: {actual} != {clean}")
 
 
 def extract_ar_members(deb_path: Path, out_dir: Path) -> dict[str, Path]:
@@ -141,7 +237,8 @@ def _parse_deb_version(control_archive: Path) -> str:
         )
     for line in res.stdout.splitlines():
         if line.startswith("Version:"):
-            return line.split(":", 1)[1].strip().split("-", 1)[0]
+            raw = line.split(":", 1)[1].strip()
+            return raw.rsplit("-", 1)[0] if "-" in raw else raw
     raise VerificationError(f"Missing Version field in {control_archive}")
 
 
@@ -152,6 +249,16 @@ def _split_tag_ver(tag: str) -> tuple[str, str]:
         if rel.isdigit():
             return base, rel
     return clean, "1"
+
+
+def _find_sha256_in_sums(text: str, filename: str) -> str:
+    for line in text.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and len(parts[0]) == 64:
+            target = parts[1].lstrip("*")
+            if target == filename or target.endswith(f"/{filename}"):
+                return parts[0]
+    return ""
 
 
 def _repack_ungoogled_chromium(
@@ -174,21 +281,30 @@ def _repack_ungoogled_chromium(
 
     asset_url = ""
     asset_name = ""
+    expected_sha = ""
+    sha_asset_url = ""
     for a in meta.get("assets", []):
         name = str(a.get("name", ""))
         if name.endswith("-x86_64_linux.tar.xz") or name.endswith("-x86_64.tar.xz"):
             asset_url = str(a.get("browser_download_url", ""))
             asset_name = name
-            break
+            expected_sha = str(a.get("digest", "") or "")
+        elif name.lower().endswith(("sha256", "sha256sums")):
+            sha_asset_url = str(a.get("browser_download_url", ""))
     if not asset_url:
         raise VerificationError(f"No Linux x86_64 tar.xz asset found in ungoogled-chromium release {tag}")
 
-    cache_parent = root / "var" / "tmp"
-    cache_parent.mkdir(parents=True, exist_ok=True)
+    cache_parent = pick_staging_dir(root)
     with tempfile.TemporaryDirectory(prefix="cruor-repack-uc-", dir=cache_parent) as td:
         tmp = Path(td)
         tarball = tmp / asset_name
         _http_download(asset_url, tarball)
+        if not expected_sha and sha_asset_url:
+            sums = _http_get_text(sha_asset_url)
+            if sums:
+                expected_sha = _find_sha256_in_sums(sums, asset_name)
+        if expected_sha:
+            _verify_sha256(tarball, expected_sha, asset_name)
 
         stage = tmp / "stage"
         app_dir = stage / "usr" / "lib" / "ungoogled-chromium"
@@ -233,7 +349,7 @@ def _repack_ungoogled_chromium(
             encoding="utf-8",
         )
 
-        deps = list(existing.depends) if (existing and existing.depends) else list(CHROME_DEFAULT_DEPENDS)
+        deps = list(existing.depends) if (existing and existing.depends) else _default_depends("ungoogled-chromium")
         info = PkgInfo(
             name="ungoogled-chromium",
             version=ver,
@@ -257,12 +373,17 @@ def _repack_steam(
     force: bool = False,
     deb_url: str = "",
 ) -> PkgInfo | None:
-    cache_parent = root / "var" / "tmp"
-    cache_parent.mkdir(parents=True, exist_ok=True)
+    target_url = deb_url or DEFAULT_UPSTREAMS["steam"]
+    cache_parent = pick_staging_dir(root)
     with tempfile.TemporaryDirectory(prefix="cruor-repack-steam-", dir=cache_parent) as td:
         tmp = Path(td)
         deb_path = tmp / "steam_latest.deb"
-        _http_download(deb_url or DEFAULT_UPSTREAMS["steam"], deb_path)
+        _http_download(target_url, deb_path)
+
+        sums = _http_get_text(target_url + ".sha256")
+        if sums:
+            expected_sha = _find_sha256_in_sums(sums, Path(target_url).name) or sums.strip().split()[0]
+            _verify_sha256(deb_path, expected_sha, "steam_latest.deb")
 
         ar_dir = tmp / "ar"
         members = extract_ar_members(deb_path, ar_dir)
@@ -298,7 +419,7 @@ def _repack_steam(
             (stage / "usr" / "bin").mkdir(parents=True, exist_ok=True)
             (stage / "usr" / "bin" / "steam").symlink_to("../lib/steam/bin_steam.sh")
 
-        deps = list(existing.depends) if (existing and existing.depends) else list(STEAM_DEFAULT_DEPENDS)
+        deps = list(existing.depends) if (existing and existing.depends) else _default_depends("steam")
         info = PkgInfo(
             name="steam",
             version=ver,
@@ -323,7 +444,7 @@ def _repack_firefox(
     dl_url: str = "",
 ) -> PkgInfo | None:
     target = dl_url or DEFAULT_UPSTREAMS["firefox"]
-    req = urllib.request.Request(target, method="HEAD", headers={"User-Agent": "cruor-pkg/0.2"})
+    req = urllib.request.Request(target, method="HEAD", headers={"User-Agent": "cruor-pkg/0.3"})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             final_url = resp.geturl()
@@ -338,12 +459,25 @@ def _repack_firefox(
     if ver and not force and existing is not None and not is_newer_version(ver, "1", existing.version, existing.release):
         return None
 
-    cache_parent = root / "var" / "tmp"
-    cache_parent.mkdir(parents=True, exist_ok=True)
+    cache_parent = pick_staging_dir(root)
     with tempfile.TemporaryDirectory(prefix="cruor-repack-ff-", dir=cache_parent) as td:
         tmp = Path(td)
         tarball = tmp / (fname if ".tar." in fname else "firefox.tar.xz")
         _http_download(final_url, tarball)
+
+        if ver and "mozilla" in final_url:
+            sums = _http_get_text(f"https://releases.mozilla.org/pub/firefox/releases/{ver}/SHA256SUMS")
+            if sums:
+                expected_sha = _find_sha256_in_sums(sums, fname)
+                if expected_sha:
+                    _verify_sha256(tarball, expected_sha, fname)
+        elif "/" in final_url:
+            sums = _http_get_text(final_url.rsplit("/", 1)[0] + "/SHA256SUMS")
+            if sums:
+                expected_sha = _find_sha256_in_sums(sums, fname)
+                if expected_sha:
+                    _verify_sha256(tarball, expected_sha, fname)
+
         if not ver:
             app_ini = subprocess.run(
                 ["tar", "-xO", "-f", str(tarball), "firefox/application.ini"],
@@ -393,7 +527,7 @@ def _repack_firefox(
             encoding="utf-8",
         )
 
-        deps = list(existing.depends) if (existing and existing.depends) else list(FIREFOX_DEFAULT_DEPENDS)
+        deps = list(existing.depends) if (existing and existing.depends) else _default_depends("firefox")
         info = PkgInfo(
             name="firefox",
             version=ver,

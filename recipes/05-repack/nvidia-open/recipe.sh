@@ -1,6 +1,7 @@
 pkgname="nvidia-open"
 pkgver="620.85.02"
-pkgrel="5"
+pkgrel="6"
+conffiles="etc/modules-load.d/nvidia.conf"
 pkgdesc="NVIDIA open-source GPU kernel modules (RTX 20/30/40/50+, RTX 3050)"
 pkgtype="source"
 arch="x86_64"

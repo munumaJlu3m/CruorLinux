@@ -1,6 +1,6 @@
 pkgname="cruor-pkg"
-pkgver="0.2.0"
-pkgrel="5"
+pkgver="0.3.0"
+pkgrel="6"
 pkgdesc="CruorLinux native package manager"
 pkgtype="repack"
 arch="x86_64"

@@ -1,107 +1,39 @@
-# План разработки (Roadmap) CruorLinux
+# CruorLinux Roadmap
 
-Каждый этап считается завершённым только после прохождения всех **критериев проверки**.
+## Completed
 
----
+### Stage 0 — Skeleton & `cruor-pkg`
+- Project layout, `profiles/common.env`, `profiles/glibc-x86_64.env`, CLI orchestrator (`./cruor`).
+- `cruor-pkg 0.3.0`: `.cruor.tar.zst` packing/inspection/extraction, `conffiles`/`.cruornew`, atomic-style rollback staging, usrmerge & file/dir conflict detection, mode/SUID verification, incremental `INDEX.json` cache, epoch/pre-release version sorting, parallel Range downloads, `minisign` support, `search`/`info`/`owns`/`why`/`orphans`/`history`/`undo`/`clean-cache`.
+- Unit test suite (`pkg/tests/test_cruor_pkg.py`).
 
-## Этап 0. Каркас проекта, CLI-оркестратор и свой пакетный менеджер (`cruor-pkg`)
-**Цель:** создать воспроизводимую структуру репозитория, профили `LIBC`, собственный пакетный менеджер и автотесты до начала компиляции тяжёлого софта.
+### Stage 1 — Cross-Bootstrap & Clean Chroot
+- `scripts/stage0-toolchain.sh` and rootless `unshare` chroot (`scripts/enter-chroot.sh`).
+- Native rebuild of `glibc 2.44`, toolchain libs, `python 3.14` (stripped, static `.a` removed), `openssl`, `runit`, `eudev`, `btrfs-progs`, `cruor-pkg`, and networking/security utilities (`iwd`, `dhcpcd`, `openntpd`, `nftables`, `wireguard-tools`, `exfatprogs`, `libsodium`, `minisign`).
 
-### Задачи
-1. Организовать дерево каталогов (`cruor`, `pkg/`, `profiles/`, `recipes/`, `kernel/`, `overlay/`, `scripts/`) и `.gitignore` (исключить `build/`, `cache/`, `out/`).
-2. Реализовать профили `profiles/common.env` и `profiles/glibc-x86_64.env` (`x86_64-v2` + `i686`, лимиты `BUILD_JOBS=4` / `LINK_JOBS=1` под хост без swap).
-3. Написать минимальный пакетный менеджер `cruor-pkg` (Python 3):
-   - упаковка каталога staging в `.cruor.tar.zst` с генерацией `.cruor/PKGINFO` и `.cruor/FILES` (SHA-256);
-   - установка и удаление пакетов в `--root` (для Stage 1/образов и живой системы);
-   - проверка конфликтов файлов и циклических/недостающих зависимостей;
-   - генерация локального индекса репозитория (`INDEX.json` / `REPO.idx`) и триггеры (`ldconfig`, `depmod`);
-   - раннер сборки рецептов (`recipe.sh`) в режиме `source` и `repack`.
-4. Написать unit/integration-тесты для `cruor-pkg` (упаковка, установка, апгрейд с заменой файлов, проверка конфликта, удаление без мусора).
+### Stage 2 — Kernel, Btrfs Image & Hybrid Live ISO
+- `Linux 6.18.70` with direct Btrfs boot, `zstd` kernel/modules, `MGLRU`, `PSI`, `BBR`, `nf_tables`, `TUN`, `WireGuard`, `NTSYNC`, `UHID`, `exfat`, `ntfs3`, `fuse`.
+- `intel-ucode` + `amd-ucode`, Btrfs subvolumes (`@`, `@home`, `@games`, `@persist`, `@snapshots`), `noatime`, `zram`.
+- Hybrid UEFI/BIOS Live & Installer ISO with `mmcblk` support and `toram` boot option (`scripts/mkiso.sh`).
 
-### Критерии проверки
-- `pytest` / `unittest` пакетного менеджера проходят на 100% без ошибок.
-- `./cruor pkg build` собирает тестовый рецепт в `.cruor.tar.zst`, ставит его в тестовый `--root`, проверяет `FILES`/хеши и корректно удаляет.
+### Stage 3 — Maintenance & Declarative Tooling
+- `cruor-install` (dual-boot safe, Windows ESP chainload, `--profile`, `--repair`, `--rollback`, strict validation, English-only TUI).
+- `cruor-ctl` (`/etc/cruor.conf`), `cruor-etc` (`.cruornew`), `cruor-snap` (EFI+`/boot` Limine sync, `diff`, rollback), `cruor-update` (boot-check marker, kernel/NVIDIA ABI check), `cruor-clean` (non-nesting `@persist`), `cruor-check` (`--report`, `--fix`, `--verify`).
 
----
+### Stage 4 — Wayland Desktop (`cruor-wm 0.4.0`)
+- `cruorwm` (`wlroots 0.20`), `cruorbar` (double-buffered SHM, `timerfd`, OSD, modular status, active window underline, clean `APPS` button), `cruorctl`, `cruor-theme` (extended to `mako`, `swaylock`, `btop`, GTK3/GTK4, TTY palette).
+- `ly`, `pam_rundir`, `seatd`, `dbus`, `PipeWire` (`bluez5` + `sbc` + `flatpak`), `WirePlumber`, `Mesa 26.3.2` (`gallium-va` VA-API via `libva`), `XWayland`, `foot`, `fuzzel`, `mako`, `swaylock`, `grim`, `slurp`, `wl-clipboard`, `xdg-desktop-portal-wlr`.
+- Zero-daemon helpers: `cruor-menu`, `cruor-game`, `cruor-power`, `cruor-proton`.
 
-## Этап 1. Кросс-бутстрап (Stage 0 → Stage 1) и чистый `chroot`
-**Цель:** собрать собственный кросс-тулчейн с хоста и получить изолированный чистый `chroot` с базовыми инструментами CruorLinux, собранными уже в виде собственных пакетов.
+### Stage 5 — Multilib, NVIDIA & Apps
+- `64+32-bit` multilib (`glibc-32bit`, `mesa-32bit`, `pipewire-32bit`, `nvidia-utils-32bit`, X11/Vulkan stack).
+- `nvidia-open 620.85.02` (`conffiles` for `nvidia.conf`) + split `nvidia-utils` (`nvidia-cuda`, `nvidia-opencl`, `nvidia-optix`, `nvidia-dlss`) + `zstd`-compressed GSP firmware + RTD3 udev rules + `gpu-on`/`gpu-off --kill`/`gpu-status`.
+- Split compressed firmware packages with router SoCs pruned.
+- `steam`, `firefox`, `ungoogled-chromium`, `flatpak`, and `cruor-aur` v2 (`bubblewrap` Arch/AUR container).
 
-### Задачи
-1. Написать `scripts/stage0-toolchain.sh` (по модели LFS): `binutils` (pass 1), `gcc` (pass 1), `linux-headers`, `glibc` (64-bit; при подготовке multilib — и 32-bit sysroot), `libstdc++`.
-2. Собрать временный Stage 1 (`m4`, `ncurses`, `bash`, `coreutils`, `diffutils`, `file`, `findutils`, `gawk`, `grep`, `gzip`, `make`, `patch`, `sed`, `tar`, `xz`, `zstd`, `binutils` pass 2, `gcc` pass 2) в изолированную папку `build/stage1`.
-3. Реализовать rootless-вход в чистый `chroot` (`unshare -Ur -m -p -f`) с монтированием `/proc`, `/sys`, `/dev`, `/dev/pts` без влияния библиотек хоста.
-4. Пересобрать базовый набор (`glibc`, `zlib-ng`/`zlib`, `zstd`, `OpenSSL`, `bash`, `coreutils`, `util-linux`, `eudev`, `runit`, `dhcpcd`, `python3` или standalone `cruor-pkg`) уже внутри чистого `chroot` в пакеты `.cruor.tar.zst`.
-
-### Критерии проверки
-- Внутри `chroot` команда `ldd /usr/bin/bash` и `readelf -l /usr/bin/bash` указывают строго на `/lib64/ld-linux-x86-64.so.2` (или `/usr/lib/...`) внутри rootfs, без ссылок на хост.
-- Набор базовых `.cruor.tar.zst` пакетов полностью собирается в чистом `chroot` без ошибок и OOM.
-
----
-
-## Этап 2. Ядро Linux, Btrfs-образ и первый старт в QEMU/KVM
-**Цель:** загрузить собственную минимальную ОС в QEMU/KVM без `initramfs` прямо на корень Btrfs и зафиксировать базовый расход ОЗУ в голой TTY.
-
-*(Предварительное требование на хосте перед запуском шага образа и QEMU: установить `qemu-base`, `edk2-ovmf`, `limine`, `bc`, `mtools`.)*
-
-### Задачи
-1. Сформировать конфиг ядра (`kernel/base.config` + `kernel/qemu.config`):
-   - вшить `=y`: `BTRFS_FS`, `ZSTD`, `CRC32C`, `BLK_DEV_NVME`, `SATA_AHCI`, `VIRTIO_BLK`, `VIRTIO_PCI`, `VIRTIO_NET`, `ZRAM`, `TMPFS`, `DEVTMPFS`;
-   - оставить модулями `=m`: `VIRTIO_GPU`, звук, USB/HID, сетевые карты, `nouveau` (резерв).
-2. Написать базовые скрипты инициализации `runit` (`overlay/etc/runit/1`, `2`, `3`, `agetty-tty1..4`, `eudev`, `dhcpcd`), `/etc/fstab` с подтомами Btrfs (`@`, `@home`), конфигурацию `Limine`.
-3. Реализовать `./cruor mkimage`: создание GPT-образа (FAT32 ESP через `mkfs.fat` + `mcopy` и `Limine` + Btrfs-раздел с subvolumes `@`, `@home`, `@snapshots` через `mkfs.btrfs --rootdir --subvol`) и установка базовых пакетов через `cruor-pkg --root`.
-4. Реализовать `./cruor qemu` (запуск с KVM `-cpu host`, OVMF UEFI, `-m 512M` и тест-режим `-m 256M`, замер `free -m` и `ps` сразу после логина).
-
-### Критерии проверки
-- Система грузится в QEMU/KVM без `initramfs` в Btrfs subvolume `@` до приглашения входа `agetty` (`tty1`).
-- Подключён Интернет в QEMU (`dhcpcd` получает IP, `curl`/`openssl` проходят проверку HTTPS).
-- Снят реальный расход ОЗУ в голой консоли (цель: 20–40 МБ при тесте в 256–512 МБ VM).
-
----
-
-## Этап 3. Полноценный локальный репозиторий, `iwd` (Wi-Fi) и тюнинг памяти (`zram`)
-**Цель:** превратить загруженную систему в самодостаточную ОС с живым пакетным менеджером, Wi-Fi и оптимизацией памяти.
-
-### Задачи
-1. Настроить локальный репозиторий пакетов (HTTP/локальный диск в QEMU и внутри ОС) + команды `cruor-pkg update / install / remove / upgrade / check`.
-2. Добавить рецепты и сервисы `runit` для `iwd` (Wi-Fi) и `ca-certificates`.
-3. Внедрить сервис ранней инициализации `zram` (`zstd`, 25–50% от ОЗУ) и `/etc/sysctl.d/10-cruor-memory.conf`.
-4. Добавить утилиты работы с Btrfs (`btrfs-progs`) и удобный ручной скрипт снятия снапшотов перед обновлениями (`cruor-snap`).
-
-### Критерии проверки
-- Внутри работающей QEMU-системы `cruor-pkg install <pkg>` и `cruor-pkg remove <pkg>` корректно ставят/удаляют пакет и обновляют БД.
-- `zramctl` и `cat /proc/swaps` подтверждают активный сжатый `zram0` на `zstd`.
-- Снятие и восстановление тестового Btrfs-снапшота `@snapshots` загружается через меню `Limine`.
-
----
-
-## Этап 4. Графический слой (`Wayland` + `labwc` + звук + экран входа)
-**Цель:** поднять лёгкую графическую сессию без `elogind` и `polkit`, сохранив нулевой оверхед в голой TTY.
-
-### Задачи
-1. Собрать и упаковать: `seatd` (+ `runit`-сервис), `dbus` (+ `runit`-сервис), `pam_rundir` (для `XDG_RUNTIME_DIR`), экран входа (`ly` или `greetd`).
-2. Собрать графический стек: `wayland`, `wayland-protocols`, `libdrm`, `libinput`, `xkbcommon`, `pixman`, `cairo`/`pango`, `Mesa` (с драйвером `virtio-gpu` + `llvmpipe`/`NVK`), `wlroots` (с explicit sync), **`labwc`**, `xorg-xwayland`.
-3. Собрать и настроить звук: `PipeWire`, `WirePlumber`, `pipewire-pulse`, `alsa-lib` — запуск **исключительно** из `~/.config/labwc/autostart` (или user-обёртки сессии).
-4. Собрать базовый минимум утилит графики: лёгкий Wayland-терминал (например, `foot`), панель/лаунчер (например, `sfwbar`/`waybar`/`fuzzel`).
-
-### Критерии проверки
-- В голой TTY-консоли до входа в DM не запущены ни `labwc`, ни `PipeWire`, ни `Xwayland`.
-- Экран входа запускает `labwc` на `seatd` от обычного пользователя без прав root.
-- Внутри `labwc` работают мышь/клавиатура, звук через `PipeWire` и тестовое X11-окно через `XWayland`.
-- Сняты замеры ОЗУ на уровне DM и внутри чистой сессии `labwc`.
-
----
-
-## Этап 5. Поддержка `multilib` (`i686`), драйвер `NVIDIA RTX 3050`, `Chromium` и `Steam`
-**Цель:** сделать основную `glibc`-редакцию пригодной для ежедневной работы и игр на реальном ПК (`i5-14400F` + `RTX 3050`).
-
-### Задачи
-1. Включить 32-bit `multilib` в тулчейне и собрать базовые `-32bit` пакеты в `/usr/lib32` (`glibc-32bit`, `gcc-libs-32bit`, `zlib-ng-32bit`, `openssl-32bit`, `libdrm-32bit`, `mesa-32bit`, `pipewire-32bit`, `alsa-lib-32bit`, X11-библиотеки для Steam).
-2. Настроить сборку открытых модулей ядра **`nvidia-open`** под ядро CruorLinux + рецепт перепаковки **`nvidia-utils`** и **`nvidia-utils-32bit`** (EGL-Wayland, Vulkan ICD, X11/GLX).
-3. Создать рецепты перепаковки (`pkgtype="repack"`) для **`ungoogled-chromium`** и **`steam`** (с проверкой всех runtime-зависимостей и локальным авто-обновлением через `cruor-pkg sync-upstream`).
-4. Добавить в ядро набор драйверов для реального железа (`i5-14400F`, NVMe, Ethernet/Wi-Fi, USB/геймпады) и утилиту `cruor-install` для разметки и установки на реальный диск ПК.
-
-### Критерии проверки
-- Система грузится на реальном железе (`i5-14400F` + `RTX 3050`) через `Limine` без `initramfs` в `labwc` с активным драйвером NVIDIA.
-- Работают 64-bit и 32-bit Vulkan/OpenGL (`vulkaninfo`, `glxinfo` для 64 и 32 бит).
-- `ungoogled-chromium` и `Steam` установлены через `cruor-pkg`; проверены 32-bit GL/Vulkan и загрузка DOM в `ungoogled-chromium`.
+## Planned / Future Work
+- Signed official `INDEX.json.minisig` key provisioning in release automation.
+- Delta package updates (`zstd --patch-from`) for large repacks (`nvidia-utils`, browsers).
+- Build-host acceleration (`ccache` + `lld`/`mold`) and optional `x86-64-v3` repository branch.
+- Additional desktop apps packaged natively (`mpv`, `imv`, `cliphist`, `wlsunset`, `wlr-randr`, `kanshi`, `gamescope`, `mangohud`, `git`, `openssh`, `btop`, `neovim`, `ripgrep`, `fd`, `fzf`, `jq`, `tmux`).
+- Optional `StatusNotifierItem` tray support in `cruorbar` and GitHub Actions CI for `pkg/tests` + index validation.

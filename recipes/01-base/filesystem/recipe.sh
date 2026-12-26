@@ -1,6 +1,7 @@
 pkgname="filesystem"
 pkgver="0.1"
-pkgrel="2"
+pkgrel="3"
+conffiles="etc/passwd etc/group etc/cruor-pkg.conf"
 pkgdesc="CruorLinux base FHS directory layout, usrmerge symlinks, and core /etc files"
 pkgtype="repack"
 arch="x86_64"
@@ -59,6 +60,7 @@ EOF
 root:x:0:0:root:/root:/bin/bash
 dhcpcd:x:52:52:dhcpcd privsep:/var/empty:/bin/false
 dbus:x:81:81:System message bus:/:/bin/false
+_ntp:x:87:87:OpenNTPD privsep:/var/empty:/bin/false
 nobody:x:65534:65534:Unprivileged User:/dev/null:/bin/false
 EOF
 
@@ -85,6 +87,7 @@ kvm:x:29:
 sgx:x:30:
 dhcpcd:x:52:
 dbus:x:81:
+_ntp:x:87:
 wheel:x:998:
 users:x:985:
 nogroup:x:65534:

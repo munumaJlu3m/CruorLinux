@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Show NVIDIA GPU runtime state, power status, metrics, and active processes."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+
+def main() -> int:
+    loaded = Path("/sys/module/nvidia").is_dir()
+    bl_file = Path("/etc/modprobe.d/nvidia-blacklist.conf")
+    ondemand = bl_file.is_file() and "blacklist nvidia" in bl_file.read_text(encoding="utf-8", errors="ignore")
+    print(f"Module : {'loaded' if loaded else 'unloaded'} ({'on-demand' if ondemand else 'boot-load'})")
+
+    for dev in sorted(Path("/sys/bus/pci/devices").iterdir()):
+        ven = dev / "vendor"
+        cls = dev / "class"
+        if not ven.is_file() or not cls.is_file():
+            continue
+        if ven.read_text().strip().lower() == "0x10de" and cls.read_text().strip().startswith(("0x0300", "0x0302")):
+            rt = dev / "power" / "runtime_status"
+            ctl = dev / "power" / "control"
+            st = rt.read_text().strip() if rt.is_file() else "unknown"
+            cm = ctl.read_text().strip() if ctl.is_file() else "unknown"
+            print(f"PCI    : {dev.name}  runtime={st}  control={cm}")
+
+    if loaded and shutil.which("nvidia-smi"):
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            parts = [x.strip() for x in res.stdout.strip().splitlines()[0].split(",")]
+            if len(parts) >= 6:
+                print(f"GPU    : {parts[0]}")
+                print(f"Stats  : {parts[1]}C  util={parts[2]}%  VRAM={parts[3]}/{parts[4]} MiB  power={parts[5]} W")
+
+    holders: list[str] = []
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        fd_dir = proc / "fd"
+        if not fd_dir.is_dir():
+            continue
+        try:
+            for fd in fd_dir.iterdir():
+                try:
+                    if os.readlink(fd).startswith("/dev/nvidia"):
+                        comm = (proc / "comm").read_text(errors="ignore").strip()
+                        holders.append(f"{proc.name} ({comm})")
+                        break
+                except OSError:
+                    continue
+        except PermissionError:
+            continue
+    print(f"Clients: {', '.join(holders) if holders else 'none'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

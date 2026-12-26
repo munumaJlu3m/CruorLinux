@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-_modprobe_as_root() {
+_as_root() {
     if [ "$(id -u)" -eq 0 ]; then
         "$@"
     elif command -v doas >/dev/null 2>&1; then
@@ -13,10 +13,12 @@ _modprobe_as_root() {
 }
 
 if [ ! -d /sys/module/nvidia ]; then
-    _modprobe_as_root /sbin/modprobe nvidia
-    _modprobe_as_root /sbin/modprobe nvidia_modeset
-    _modprobe_as_root /sbin/modprobe nvidia_uvm
-    _modprobe_as_root /sbin/modprobe nvidia_drm modeset=1 fbdev=1
+    _as_root /bin/sh -c '
+        /sbin/modprobe nvidia &&
+        /sbin/modprobe nvidia_modeset &&
+        /sbin/modprobe nvidia_uvm &&
+        /sbin/modprobe nvidia_drm modeset=1 fbdev=1
+    '
 fi
 
 if [ "$#" -gt 0 ]; then

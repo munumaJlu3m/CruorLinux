@@ -61,8 +61,8 @@ PACKAGES=(
     eudev
     btrfs-progs
     dosfstools
+    exfatprogs
     shadow
-    libxcrypt
     opendoas
     popt
     efivar
@@ -70,9 +70,16 @@ PACKAGES=(
     runit
     dhcpcd
     iproute2
+    libmnl
+    libnftnl
+    nftables
+    openntpd
+    wireguard-tools
     curl
     expat
     libffi
+    libsodium
+    minisign
     python
     cruor-pkg
     limine

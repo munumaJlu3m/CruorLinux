@@ -1,6 +1,6 @@
 pkgname="linux-pam"
 pkgver="1.7.3"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="Pluggable Authentication Modules for Linux"
 pkgtype="source"
 arch="x86_64"
@@ -48,9 +48,9 @@ package() {
     install -d "$PKGDIR/etc/pam.d"
     cat > "$PKGDIR/etc/pam.d/system-auth" <<'EOF'
 #%PAM-1.0
-auth      required  pam_unix.so nullok
+auth      required  pam_unix.so
 account   required  pam_unix.so
-password  required  pam_unix.so sha512 shadow nullok
+password  required  pam_unix.so sha512 shadow
 session   required  pam_limits.so
 session   required  pam_env.so
 session   required  pam_unix.so

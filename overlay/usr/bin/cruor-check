@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 GREEN = "\033[32m"
@@ -24,61 +26,84 @@ def run(cmd: list[str]) -> tuple[int, str]:
         return 1, str(exc)
 
 
-def status_line(level: str, area: str, msg: str, hint: str = "") -> None:
+def status_line(level: str, area: str, msg: str, hint: str = "", *, plain: bool = False) -> None:
+    if plain:
+        print(f"[{level:4s}] {area}: {msg}" + (f" ({hint})" if hint else ""))
+        return
     color = GREEN if level == "OK" else (YELLOW if level == "WARN" else RED)
     print(f"  {color}[{level:4s}]{RESET} {BOLD}{area:14s}{RESET} {msg}")
     if hint:
         print(f"         {DIM}-> {hint}{RESET}")
 
 
-def check_kernel_dmesg() -> int:
+def check_boot_state(*, plain: bool = False) -> int:
+    marker = Path("/boot/.cruor-boot-pending")
+    if marker.is_file():
+        status_line(
+            "WARN",
+            "Boot Check",
+            "Previous update boot did not complete cleanly",
+            "Consider 'doas cruor-snap rollback' if issues persist",
+            plain=plain,
+        )
+    else:
+        status_line("OK", "Boot Check", "Clean boot state", plain=plain)
+    return 0
+
+
+def check_kernel_dmesg(*, plain: bool = False, fix: bool = False) -> int:
     fails = 0
     rc, errs = run(["dmesg", "-l", "err,crit,alert,emerg"])
     _, fw_raw = run(["dmesg"])
     missing_fw = []
+    fw_pkgs: set[str] = set()
     for line in fw_raw.splitlines():
         low = line.lower()
         if "regulatory.db" in low:
             continue
         if "direct firmware load" in low or "firmware: failed" in low or ("firmware" in low and "error -2" in low):
             missing_fw.append(line.strip())
+            if "amdgpu" in low:
+                fw_pkgs.add("linux-firmware-amdgpu")
+            elif "i915" in low or "xe/" in low:
+                fw_pkgs.add("linux-firmware-intel")
+            elif "nvidia" in low:
+                fw_pkgs.update(("nvidia-open", "nvidia-utils", "linux-firmware-nvidia"))
+            else:
+                fw_pkgs.add("linux-firmware-net")
 
     if missing_fw:
+        if fix and os.geteuid() == 0 and fw_pkgs:
+            run(["cruor-pkg", "install", *sorted(fw_pkgs)])
         fails += 1
         sample = missing_fw[0]
-        low_s = sample.lower()
-        fw_hint = "linux-firmware-net"
-        if "amdgpu" in low_s:
-            fw_hint = "linux-firmware-amdgpu"
-        elif "i915" in low_s or "xe/" in low_s:
-            fw_hint = "linux-firmware-intel"
-        elif "nvidia" in low_s:
-            fw_hint = "nvidia-open nvidia-utils linux-firmware-nvidia"
         status_line(
             "FAIL",
             "Firmware",
             f"Missing firmware detected ({len(missing_fw)} event(s)): {sample[:90]}",
-            f"Install firmware package: doas cruor-pkg install {fw_hint}",
+            f"Install firmware package: doas cruor-pkg install {' '.join(sorted(fw_pkgs))}",
+            plain=plain,
         )
     else:
-        status_line("OK", "Firmware", "No missing firmware warnings in kernel log")
+        status_line("OK", "Firmware", "No missing firmware warnings in kernel log", plain=plain)
 
     err_lines = [ln for ln in errs.splitlines() if ln.strip() and "bios" not in ln.lower()]
     if rc != 0:
-        status_line("WARN", "dmesg", "Cannot read kernel ring buffer cleanly", "Run as root or via: doas cruor-check")
+        status_line("WARN", "dmesg", "Cannot read kernel ring buffer cleanly", "Run as root or via: doas cruor-check", plain=plain)
     elif err_lines:
         status_line(
             "WARN",
             "Kernel Log",
             f"{len(err_lines)} kernel error line(s) found (latest: {err_lines[-1][:80]})",
             "Inspect full log with: dmesg -l err,crit,alert,emerg",
+            plain=plain,
         )
     else:
-        status_line("OK", "Kernel Log", "No critical kernel errors in dmesg")
+        status_line("OK", "Kernel Log", "No critical kernel errors in dmesg", plain=plain)
     return fails
 
 
-def check_gpu() -> int:
+def check_gpu(*, plain: bool = False) -> int:
     fails = 0
     drm_nodes = sorted(Path("/dev/dri").glob("renderD*")) if Path("/dev/dri").exists() else []
     loaded_mods = Path("/proc/modules").read_text(encoding="utf-8", errors="ignore") if Path("/proc/modules").exists() else ""
@@ -98,6 +123,8 @@ def check_gpu() -> int:
                 vname = {"0x10de": "NVIDIA", "0x1002": "AMD", "0x8086": "Intel", "0x1af4": "VirtIO"}.get(ven, ven)
                 gpu_vendors.append(f"{vname} (driver: {drv})")
 
+    has_igpu_active = any(("Intel" in g or "AMD" in g) and "NO_DRIVER" not in g for g in gpu_vendors)
+
     if not drm_nodes:
         fails += 1
         status_line(
@@ -105,12 +132,14 @@ def check_gpu() -> int:
             "GPU / DRM",
             f"No /dev/dri/renderD* device found. Detected PCI GPUs: {', '.join(gpu_vendors) or 'none'}",
             "NVIDIA: install nvidia-open & nvidia-utils. AMD/Intel: install mesa & linux-firmware.",
+            plain=plain,
         )
     else:
         status_line(
             "OK",
             "GPU / DRM",
             f"Active DRM ({', '.join(p.name for p in drm_nodes)}): {', '.join(gpu_vendors) or 'framebuffer'}",
+            plain=plain,
         )
 
     if any("NVIDIA" in g for g in gpu_vendors):
@@ -119,9 +148,17 @@ def check_gpu() -> int:
         bl_file = Path("/etc/modprobe.d/nvidia-blacklist.conf")
         ondemand = bl_file.is_file() and "blacklist nvidia" in bl_file.read_text(encoding="utf-8", errors="ignore")
         if has_nv_k and has_nv_u:
-            status_line("OK", "NVIDIA", "nvidia-open kernel module and userspace libraries ready")
+            status_line("OK", "NVIDIA", "nvidia-open kernel module and userspace libraries ready", plain=plain)
         elif ondemand and has_nv_u:
-            status_line("OK", "NVIDIA", "On-demand mode active (blacklisted at boot; use gpu-on / gpu-off)")
+            status_line("OK", "NVIDIA", "On-demand mode active (blacklisted at boot; use gpu-on / gpu-off)", plain=plain)
+        elif has_igpu_active:
+            status_line(
+                "WARN",
+                "NVIDIA",
+                "Hybrid GPU system running on iGPU (NVIDIA driver not active)",
+                "Optional: doas cruor-pkg install nvidia-open nvidia-utils linux-firmware-nvidia",
+                plain=plain,
+            )
         else:
             fails += 1
             status_line(
@@ -129,11 +166,12 @@ def check_gpu() -> int:
                 "NVIDIA",
                 f"kernel_mod={'loaded' if has_nv_k else 'missing'}, userspace={'ok' if has_nv_u else 'missing'}",
                 "Run: doas cruor-pkg install nvidia-open nvidia-utils linux-firmware-nvidia && reboot",
+                plain=plain,
             )
     return fails
 
 
-def check_network() -> int:
+def check_network_and_clock(*, plain: bool = False) -> int:
     fails = 0
     sys_net = Path("/sys/class/net")
     ifaces = []
@@ -152,29 +190,37 @@ def check_network() -> int:
 
     if not ifaces:
         fails += 1
-        status_line("FAIL", "Network", "No network interface detected", "Check Wi-Fi/Ethernet module & linux-firmware")
+        status_line("FAIL", "Network", "No network interface detected", "Check Wi-Fi/Ethernet module & linux-firmware", plain=plain)
     elif not up_ifaces:
         status_line(
             "WARN",
             "Network",
             f"Interfaces detected ({', '.join(ifaces)}), none is UP yet",
             "Ethernet: check cable / dhcpcd. Wi-Fi: enable iwd and connect via iwctl.",
+            plain=plain,
         )
     else:
         _, ip_out = run(["ip", "-4", "-br", "addr"])
         addrs = " | ".join(ln for ln in ip_out.splitlines() if "127.0.0.1" not in ln and ln.strip())
-        status_line("OK", "Network", f"UP ({', '.join(up_ifaces)}) — {addrs or 'no IPv4 yet'}")
+        status_line("OK", "Network", f"UP ({', '.join(up_ifaces)}) — {addrs or 'no IPv4 yet'}", plain=plain)
+
     if wifi_ifaces:
         rc, _ = run(["pgrep", "-x", "iwd"])
         if rc != 0:
-            status_line("WARN", "Wi-Fi", f"Wi-Fi card ({', '.join(wifi_ifaces)}) present, iwd daemon stopped", "Enable: ln -sfn /etc/sv/iwd /var/service/iwd")
+            status_line("WARN", "Wi-Fi", f"Wi-Fi card ({', '.join(wifi_ifaces)}) present, iwd daemon stopped", "Enable: ln -sfn /etc/sv/iwd /var/service/iwd", plain=plain)
+
+    now_year = time.gmtime().tm_year
+    if now_year < 2025:
+        status_line("WARN", "Clock", f"System year looks unset ({now_year})", "TLS/HTTPS will fail; sync clock via ntpd or date -s", plain=plain)
+    else:
+        status_line("OK", "Clock", time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), plain=plain)
     return fails
 
 
-def check_services_and_audio() -> None:
+def check_services_and_audio(*, plain: bool = False, fix: bool = False) -> None:
     if Path("/var/service").exists():
         if os.geteuid() != 0:
-            status_line("OK", "Services", f"{len(list(Path('/var/service').iterdir()))} enabled (run with doas cruor-check for status)")
+            status_line("OK", "Services", f"{len(list(Path('/var/service').iterdir()))} enabled (run with doas cruor-check for status)", plain=plain)
         else:
             svcs = []
             down = []
@@ -184,24 +230,26 @@ def check_services_and_audio() -> None:
                     svcs.append(s.name)
                 else:
                     down.append(s.name)
+                    if fix:
+                        run(["sv", "restart", str(s)])
             if down:
-                status_line("WARN", "Services", f"Down services: {', '.join(down)}", "Inspect /var/log or restart with: sv restart <name>")
+                status_line("WARN", "Services", f"Down services: {', '.join(down)}", "Inspect /var/log or restart with: sv restart <name>", plain=plain)
             else:
-                status_line("OK", "Services", f"Running: {', '.join(svcs) or 'none'}")
+                status_line("OK", "Services", f"Running: {', '.join(svcs) or 'none'}", plain=plain)
 
     cards = Path("/proc/asound/cards").read_text().strip() if Path("/proc/asound/cards").exists() else ""
     if not cards or "no soundcards" in cards:
-        status_line("WARN", "Audio HW", "No ALSA sound card detected", "Check snd_hda_intel / snd_sof / firmware")
+        status_line("WARN", "Audio HW", "No ALSA sound card detected", "Check snd_hda_intel / snd_sof / firmware", plain=plain)
     else:
         first_card = cards.splitlines()[0].strip()
         rc_pw, _ = run(["pgrep", "-x", "pipewire"])
         if rc_pw == 0:
-            status_line("OK", "Audio", f"{first_card} + PipeWire active")
+            status_line("OK", "Audio", f"{first_card} + PipeWire active", plain=plain)
         else:
-            status_line("OK", "Audio HW", f"{first_card} (PipeWire starts inside desktop session)")
+            status_line("OK", "Audio HW", f"{first_card} (PipeWire starts inside desktop session)", plain=plain)
 
 
-def check_storage_mem() -> None:
+def check_storage_mem_pkgs(*, plain: bool = False, verify: bool = False) -> None:
     meminfo = Path("/proc/meminfo").read_text() if Path("/proc/meminfo").exists() else ""
     tot_kb = av_kb = 0
     for ln in meminfo.splitlines():
@@ -210,26 +258,63 @@ def check_storage_mem() -> None:
         elif ln.startswith("MemAvailable:"):
             av_kb = int(ln.split()[1])
     zram = "active" if Path("/dev/zram0").exists() and "zram0" in Path("/proc/swaps").read_text() else "inactive"
-    status_line("OK", "Memory", f"{(tot_kb - av_kb)//1024}/{tot_kb//1024} MiB used, zram={zram}")
+    status_line("OK", "Memory", f"{(tot_kb - av_kb)//1024}/{tot_kb//1024} MiB used, zram={zram}", plain=plain)
 
     st = os.statvfs("/")
     free_gb = (st.f_bavail * st.f_frsize) / (1024**3)
     tot_gb = (st.f_blocks * st.f_frsize) / (1024**3)
-    status_line("OK", "Storage", f"/ has {free_gb:.1f} GiB free / {tot_gb:.1f} GiB total")
+    status_line("OK", "Storage", f"/ has {free_gb:.1f} GiB free / {tot_gb:.1f} GiB total", plain=plain)
+
+    if Path("/boot").is_dir():
+        st_b = os.statvfs("/boot")
+        boot_mb = (st_b.f_bavail * st_b.f_frsize) // (1024 * 1024)
+        lvl = "WARN" if boot_mb < 32 else "OK"
+        status_line(lvl, "/boot", f"{boot_mb} MiB free", plain=plain)
+
+    if shutil.which("btrfs") and os.geteuid() == 0:
+        rc, stats_out = run(["btrfs", "device", "stats", "/"])
+        if rc == 0 and stats_out:
+            nonzero = [ln for ln in stats_out.splitlines() if ln.split() and ln.split()[-1] != "0"]
+            if nonzero:
+                status_line("WARN", "Btrfs", f"Device errors reported: {nonzero[0]}", plain=plain)
+            else:
+                status_line("OK", "Btrfs", "Zero device errors on /", plain=plain)
 
     pkgs_dir = Path("/var/db/cruor/installed")
     pkg_count = len([p for p in pkgs_dir.iterdir() if p.is_dir()]) if pkgs_dir.exists() else 0
-    status_line("OK", "Packages", f"{pkg_count} installed (cruor-pkg)")
+    status_line("OK", "Packages", f"{pkg_count} installed (cruor-pkg)", plain=plain)
+
+    if verify and shutil.which("cruor-pkg"):
+        rc, vout = run(["cruor-pkg", "verify"])
+        status_line("OK" if rc == 0 else "WARN", "Pkg Verify", "All package manifests intact" if rc == 0 else (vout.splitlines()[0] if vout else "Mismatch found"), plain=plain)
 
 
 def main() -> int:
-    print(f"{BOLD}=== CruorLinux Hardware & System Diagnostics ==={RESET}")
+    ap = argparse.ArgumentParser(prog="cruor-check", description="CruorLinux diagnostics")
+    ap.add_argument("--report", action="store_true", help="Output plain markdown report for bug reports")
+    ap.add_argument("--fix", action="store_true", help="Attempt safe automatic fixes (requires root)")
+    ap.add_argument("--verify", action="store_true", help="Also run cruor-pkg verify")
+    args = ap.parse_args()
+
+    plain = args.report
+    if plain:
+        print("```text")
+        print(f"Kernel: {os.uname().release} {os.uname().machine}")
+    else:
+        print(f"{BOLD}=== CruorLinux Hardware & System Diagnostics ==={RESET}")
+
     fails = 0
-    fails += check_kernel_dmesg()
-    fails += check_gpu()
-    fails += check_network()
-    check_services_and_audio()
-    check_storage_mem()
+    fails += check_boot_state(plain=plain)
+    fails += check_kernel_dmesg(plain=plain, fix=args.fix)
+    fails += check_gpu(plain=plain)
+    fails += check_network_and_clock(plain=plain)
+    check_services_and_audio(plain=plain, fix=args.fix)
+    check_storage_mem_pkgs(plain=plain, verify=args.verify or plain)
+
+    if plain:
+        print("```")
+        return 1 if fails else 0
+
     print()
     if fails == 0:
         print(f"{GREEN}{BOLD}Result: System healthy.{RESET}")

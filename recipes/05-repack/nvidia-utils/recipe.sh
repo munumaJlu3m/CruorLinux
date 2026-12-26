@@ -1,14 +1,31 @@
 pkgname="nvidia-utils"
 pkgver="620.85.02"
-pkgrel="1"
-pkgdesc="NVIDIA userspace Vulkan/GL/EGL/CUDA/NVDEC/NVENC libraries, firmware & tools (64+32-bit)"
+pkgrel="2"
+pkgdesc="NVIDIA userspace Vulkan/GL/EGL/NVDEC/NVENC libraries, firmware & tools (64+32-bit)"
 pkgtype="repack"
 arch="x86_64"
 libc_support="glibc"
 multilib="yes"
+subpackages="nvidia-cuda nvidia-opencl nvidia-optix nvidia-dlss"
 depends="glibc gcc-libs libglvnd vulkan-loader egl-wayland egl-gbm egl-x11 libx11 libxext wayland nvidia-open"
 depends_32="glibc-32bit gcc-libs-32bit libglvnd-32bit vulkan-loader-32bit egl-wayland-32bit egl-gbm-32bit egl-x11-32bit libx11-32bit libxext-32bit wayland-32bit"
 triggers="ldconfig"
+
+subpkg_nvidia_cuda_desc="NVIDIA CUDA and NVVM runtime libraries"
+subpkg_nvidia_cuda_depends="nvidia-utils"
+subpkg_nvidia_cuda_triggers="ldconfig"
+
+subpkg_nvidia_opencl_desc="NVIDIA OpenCL ICD and runtime libraries"
+subpkg_nvidia_opencl_depends="nvidia-utils"
+subpkg_nvidia_opencl_triggers="ldconfig"
+
+subpkg_nvidia_optix_desc="NVIDIA OptiX ray-tracing runtime"
+subpkg_nvidia_optix_depends="nvidia-utils"
+subpkg_nvidia_optix_triggers="ldconfig"
+
+subpkg_nvidia_dlss_desc="NVIDIA NGX / DLSS runtime libraries and Proton DLLs"
+subpkg_nvidia_dlss_depends="nvidia-utils"
+subpkg_nvidia_dlss_triggers="ldconfig"
 
 source="NVIDIA-Linux-x86_64-${pkgver}.run::https://us.download.nvidia.com/XFree86/Linux-x86_64/${pkgver}/NVIDIA-Linux-x86_64-${pkgver}.run"
 sha256="7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534"
@@ -127,27 +144,70 @@ package() {
     done
     [ -f "$nv/nvidia-modprobe" ] && install -m4755 "$nv/nvidia-modprobe" "$PKGDIR/usr/bin/nvidia-modprobe"
 
-    # GSP firmware & data
+    # GSP firmware compressed with zstd (kernel CONFIG_FW_LOADER_COMPRESS_ZSTD=y)
     install -d "$PKGDIR/usr/lib/firmware/nvidia/${pkgver}"
     cp -a "$nv/firmware/"*.bin "$PKGDIR/usr/lib/firmware/nvidia/${pkgver}/"
     chmod 0644 "$PKGDIR/usr/lib/firmware/nvidia/${pkgver}/"*.bin
+    zstd -q -T0 -19 --rm "$PKGDIR/usr/lib/firmware/nvidia/${pkgver}/"*.bin
 
-    # Proton / Wine NGX DLLs
+    # Proton / Wine base NGX DLLs (DLSS extras split into nvidia-dlss)
     install -d "$PKGDIR/usr/lib/nvidia/wine"
-    for dll in _nvngx.dll nvngx.dll nvngx_dlssg.dll nvngx_update.exe; do
+    for dll in _nvngx.dll nvngx.dll nvngx_update.exe; do
         [ -f "$nv/$dll" ] && install -m755 "$nv/$dll" "$PKGDIR/usr/lib/nvidia/wine/"
     done
-    [ -f "$nv/ngx-builtins/nvngx_dlssd.dll" ] && install -m755 "$nv/ngx-builtins/nvngx_dlssd.dll" "$PKGDIR/usr/lib/nvidia/wine/"
 
-    # Vulkan / EGL / OpenCL ICD manifests
+    # Vulkan / EGL ICD manifests
     install -Dm644 "$nv/nvidia_icd.json" "$PKGDIR/usr/share/vulkan/icd.d/nvidia_icd.json"
     install -Dm644 "$nv/nvidia_layers.json" "$PKGDIR/usr/share/vulkan/implicit_layer.d/nvidia_layers.json"
     install -Dm644 "$nv/10_nvidia.json" "$PKGDIR/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
     [ -f "$nv/09_nvidia_wayland2.json" ] && install -Dm644 "$nv/09_nvidia_wayland2.json" "$PKGDIR/usr/share/egl/egl_external_platform.d/09_nvidia_wayland2.json"
     [ -f "$nv/nvidia_icd_vksc.json" ] && install -Dm644 "$nv/nvidia_icd_vksc.json" "$PKGDIR/usr/share/vulkansc/icd.d/nvidia_icd_vksc.json"
-    [ -f "$nv/nvidia.icd" ] && install -Dm644 "$nv/nvidia.icd" "$PKGDIR/etc/OpenCL/vendors/nvidia.icd"
-    [ -f "$nv/nvoptix.bin" ] && install -Dm644 "$nv/nvoptix.bin" "$PKGDIR/usr/share/nvidia/nvoptix.bin"
     [ -f "$nv/sandboxutils-filelist.json" ] && install -Dm644 "$nv/sandboxutils-filelist.json" "$PKGDIR/usr/share/nvidia/sandboxutils-filelist.json"
+
+    # Stage split subpackage payloads into WORKDIR for subpackage callbacks
+    rm -rf "$WORKDIR/split"
+    install -d "$WORKDIR/split/cuda/usr/lib" "$WORKDIR/split/opencl/usr/lib" \
+               "$WORKDIR/split/opencl/etc/OpenCL/vendors" "$WORKDIR/split/optix/usr/lib" \
+               "$WORKDIR/split/optix/usr/share/nvidia" "$WORKDIR/split/dlss/usr/lib/nvidia/wine"
+    shopt -s nullglob
+    for f in "$PKGDIR/usr/lib"/libcuda* "$PKGDIR/usr/lib"/libnvidia-ptxjitcompiler* "$PKGDIR/usr/lib"/libnvidia-nvvm*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        mv "$f" "$WORKDIR/split/cuda/usr/lib/"
+    done
+    for f in "$PKGDIR/usr/lib"/libnvidia-opencl* "$PKGDIR/usr/lib"/libOpenCL*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        mv "$f" "$WORKDIR/split/opencl/usr/lib/"
+    done
+    [ -f "$nv/nvidia.icd" ] && install -m644 "$nv/nvidia.icd" "$WORKDIR/split/opencl/etc/OpenCL/vendors/nvidia.icd"
+    for f in "$PKGDIR/usr/lib"/libnvoptix*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        mv "$f" "$WORKDIR/split/optix/usr/lib/"
+    done
+    [ -f "$nv/nvoptix.bin" ] && install -m644 "$nv/nvoptix.bin" "$WORKDIR/split/optix/usr/share/nvidia/nvoptix.bin"
+    for f in "$PKGDIR/usr/lib"/libnvidia-ngx-builtin*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        mv "$f" "$WORKDIR/split/dlss/usr/lib/"
+    done
+    for dll in "$nv/nvngx_dlssg.dll" "$nv/ngx-builtins/nvngx_dlssd.dll"; do
+        [ -f "$dll" ] && install -m755 "$dll" "$WORKDIR/split/dlss/usr/lib/nvidia/wine/"
+    done
+    shopt -u nullglob
+}
+
+package_nvidia_cuda() {
+    cp -a "$WORKDIR/split/cuda/." "$PKGDIR/"
+}
+
+package_nvidia_opencl() {
+    cp -a "$WORKDIR/split/opencl/." "$PKGDIR/"
+}
+
+package_nvidia_optix() {
+    cp -a "$WORKDIR/split/optix/." "$PKGDIR/"
+}
+
+package_nvidia_dlss() {
+    cp -a "$WORKDIR/split/dlss/." "$PKGDIR/"
 }
 
 package_32() {

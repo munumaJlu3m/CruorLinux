@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/ntpd -d -s </dev/null >/var/log/ntpd.log 2>&1

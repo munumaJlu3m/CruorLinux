@@ -1,5 +1,7 @@
 # /etc/fstab (Btrfs subvolumes, initramfs-free)
-PARTUUID=__ROOT_PARTUUID__  /            btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@           0 0
-PARTUUID=__ROOT_PARTUUID__  /home        btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@home       0 0
-PARTUUID=__ROOT_PARTUUID__  /.snapshots  btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@snapshots  0 0
-PARTUUID=__EFI_PARTUUID__   /boot        vfat   rw,relatime,fmask=0022,dmask=0022,codepage=437,shortname=mixed,utf8 0 2
+PARTUUID=__ROOT_PARTUUID__  /            btrfs  rw,noatime,compress=zstd:1,space_cache=v2,subvol=@           0 0
+PARTUUID=__ROOT_PARTUUID__  /home        btrfs  rw,noatime,compress=zstd:1,space_cache=v2,subvol=@home       0 0
+PARTUUID=__ROOT_PARTUUID__  /games       btrfs  rw,noatime,compress=zstd:1,space_cache=v2,subvol=@games      0 0
+PARTUUID=__ROOT_PARTUUID__  /persist     btrfs  rw,noatime,compress=zstd:1,space_cache=v2,subvol=@persist    0 0
+PARTUUID=__ROOT_PARTUUID__  /.snapshots  btrfs  rw,noatime,compress=zstd:1,space_cache=v2,subvol=@snapshots  0 0
+PARTUUID=__EFI_PARTUUID__   /boot        vfat   rw,noatime,fmask=0022,dmask=0022,codepage=437,shortname=mixed,utf8 0 2

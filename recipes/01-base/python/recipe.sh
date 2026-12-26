@@ -1,6 +1,6 @@
 pkgname="python"
 pkgver="3.14.11"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="Python 3 runtime (used by cruor-pkg and meson inside target OS)"
 pkgtype="source"
 arch="x86_64"
@@ -26,6 +26,8 @@ build() {
 package() {
     make DESTDIR="$PKGDIR" install
     ln -sfn python3 "$PKGDIR/usr/bin/python"
+    find "$PKGDIR/usr/lib" -name 'libpython*.a' -delete
+    rm -rf "$PKGDIR/usr/lib/python3.14"/{idlelib,pydoc_data,tkinter,turtledemo,turtle.py}
     find "$PKGDIR/usr/lib" -type d -name '__pycache__' -exec rm -rf {} +
     LD_LIBRARY_PATH="$PKGDIR/usr/lib" "$PKGDIR/usr/bin/python3" -m compileall -f -q -s "$PKGDIR" --invalidation-mode=checked-hash "$PKGDIR/usr/lib"
 }

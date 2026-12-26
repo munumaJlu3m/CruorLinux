@@ -1,6 +1,7 @@
 pkgname="ly"
 pkgver="0.6.0"
-pkgrel="6"
+pkgrel="7"
+conffiles="etc/ly/config.ini"
 pkgdesc="Lightweight TUI display manager in C (PAM + Wayland/X11, zero elogind)"
 pkgtype="source"
 arch="x86_64"

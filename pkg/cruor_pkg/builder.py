@@ -90,8 +90,14 @@ def discover_recipe(target: str, project_root: Path) -> Path:
     raise RecipeError(f"Recipe not found for {target!r} under {recipes_dir}")
 
 
+_RECIPE_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+
+
 def inspect_recipe(recipe_path: Path, profile_env: dict[str, str]) -> dict[str, Any]:
     """Source recipe.sh and return declared metadata and available shell functions."""
+    cache_key = (str(recipe_path.resolve()), recipe_path.stat().st_mtime_ns)
+    if cache_key in _RECIPE_CACHE:
+        return dict(_RECIPE_CACHE[cache_key])
     bash_code = r"""
 set -euo pipefail
 export RECIPE_DIR="$(cd "$(dirname "$1")" && pwd)"
@@ -102,14 +108,14 @@ import json, sys
 keys = [
     "pkgname", "pkgver", "pkgrel", "pkgdesc", "pkgtype", "arch",
     "libc_support", "multilib", "subpackages", "depends", "depends_musl", "depends_32",
-    "makedepends", "provides", "conflicts", "triggers", "source", "sha256",
+    "makedepends", "provides", "conflicts", "triggers", "conffiles", "options", "source", "sha256",
 ]
 vals = sys.argv[1:]
 print(json.dumps(dict(zip(keys + ["has_prepare", "has_build", "has_package", "has_build_32", "has_package_32"], vals))))
 ' \
   "${pkgname:-}" "${pkgver:-}" "${pkgrel:-1}" "${pkgdesc:-}" "${pkgtype:-source}" "${arch:-x86_64}" \
   "${libc_support[*]:-glibc}" "${multilib:-no}" "${subpackages[*]:-}" "${depends[*]:-}" "${depends_musl[*]:-}" "${depends_32[*]:-}" \
-  "${makedepends[*]:-}" "${provides[*]:-}" "${conflicts[*]:-}" "${triggers[*]:-}" "${source[*]:-}" "${sha256[*]:-}" \
+  "${makedepends[*]:-}" "${provides[*]:-}" "${conflicts[*]:-}" "${triggers[*]:-}" "${conffiles[*]:-${backup[*]:-}}" "${options[*]:-}" "${source[*]:-}" "${sha256[*]:-}" \
   "$(_fn prepare)" "$(_fn build)" "$(_fn package)" "$(_fn build_32)" "$(_fn package_32)"
 """
     env = dict(profile_env)
@@ -128,6 +134,7 @@ print(json.dumps(dict(zip(keys + ["has_prepare", "has_build", "has_package", "ha
         data[k] = data[k] == "1"
     if not data["pkgname"] or not data["pkgver"]:
         raise RecipeError(f"Recipe {recipe_path} must define pkgname and pkgver")
+    _RECIPE_CACHE[cache_key] = dict(data)
     return data
 
 
@@ -261,11 +268,52 @@ source "$1"
         raise RecipeError(f"Recipe {recipe_path} failed in phase {phase}() (exit {res.returncode})")
 
 
-def _sanitize_stage_dir(stage_dir: Path) -> None:
-    """Remove shared index files like GNU info/dir that collide across packages."""
+def _sanitize_stage_dir(stage_dir: Path, options: set[str] | None = None) -> None:
+    """Remove shared index files, libtool .la files, and optionally strip ELF binaries."""
+    opts = options or set()
     info_dir = stage_dir / "usr" / "share" / "info" / "dir"
     if info_dir.is_file() or info_dir.is_symlink():
         info_dir.unlink()
+
+    if "libtool" not in opts:
+        for libdir in (stage_dir / "usr" / "lib", stage_dir / "usr" / "lib32"):
+            if libdir.is_dir():
+                for la in libdir.glob("*.la"):
+                    if la.is_file() and not la.is_symlink():
+                        la.unlink()
+
+    if "nostrip" not in opts and shutil.which("strip"):
+        for root_str, _, files in os.walk(stage_dir):
+            if "usr/lib/modules" in root_str or "usr/lib/debug" in root_str or "usr/lib/firmware" in root_str:
+                continue
+            for fname in files:
+                if fname.endswith((".ko", ".a", ".o")):
+                    continue
+                fpath = Path(root_str) / fname
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
+                try:
+                    with fpath.open("rb") as fh:
+                        magic = fh.read(18)
+                except OSError:
+                    continue
+                if len(magic) < 18 or magic[:4] != b"\x7fELF":
+                    continue
+                e_type = int.from_bytes(magic[16:18], "little")
+                if e_type not in (2, 3):
+                    continue
+                st = os.lstat(fpath)
+                orig_mode = stat.S_IMODE(st.st_mode)
+                strip_flag = "--strip-debug" if (fname.startswith("ld-linux") or fname.startswith("libpthread")) else "--strip-unneeded"
+                if not (orig_mode & 0o200):
+                    os.chmod(fpath, orig_mode | 0o200)
+                subprocess.run(
+                    ["strip", strip_flag, str(fpath)],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                os.chmod(fpath, orig_mode)
 
 
 def build_recipe(
@@ -275,6 +323,7 @@ def build_recipe(
     libc: str = "glibc",
     arch: str = "x86_64",
     build_32bit: bool = True,
+    no_index: bool = False,
 ) -> list[Path]:
     """Build 64-bit (and optional 32-bit multilib) .cruor.tar.zst packages from a recipe."""
     root = find_project_root(project_root)
@@ -320,12 +369,17 @@ def build_recipe(
         }
     )
 
+    opts = set(_split_words(meta.get("options", "")))
+    if meta["pkgtype"] == "repack" and "strip" not in opts:
+        opts.add("nostrip")
+    zstd_level = int(profile_env.get("CRUOR_ZSTD_LEVEL", "15"))
+
     if meta["has_prepare"]:
         _run_recipe_phase(recipe_path, "prepare", run_env, srcdir)
     if meta["pkgtype"] != "repack" and meta["has_build"]:
         _run_recipe_phase(recipe_path, "build", run_env, srcdir)
     _run_recipe_phase(recipe_path, "package", run_env, srcdir)
-    _sanitize_stage_dir(stage_64)
+    _sanitize_stage_dir(stage_64, opts)
 
     deps_raw = meta["depends_musl"] if (libc == "musl" and meta["depends_musl"]) else meta["depends"]
     pkginfo_64 = PkgInfo(
@@ -340,6 +394,7 @@ def build_recipe(
         provides=_split_words(meta["provides"]),
         conflicts=_split_words(meta["conflicts"]),
         triggers=_split_words(meta["triggers"]),
+        conffiles=_split_words(meta.get("conffiles", "")),
     )
     install_script_path = recipe_dir / "install.sh"
     install_script = (
@@ -347,7 +402,7 @@ def build_recipe(
     )
 
     built: list[Path] = [
-        pack_package(stage_64, pkginfo_64, repo_dir, install_script=install_script)
+        pack_package(stage_64, pkginfo_64, repo_dir, install_script=install_script, zstd_level=zstd_level)
     ]
 
     for sp in _split_words(meta.get("subpackages", "")):
@@ -364,9 +419,10 @@ import json, sys
 print(json.dumps({
     "desc": sys.argv[1], "depends": sys.argv[2], "depends_musl": sys.argv[3],
     "provides": sys.argv[4], "conflicts": sys.argv[5], "triggers": sys.argv[6],
-    "has_fn": sys.argv[7] == "1",
+    "conffiles": sys.argv[7], "has_fn": sys.argv[8] == "1",
 }))
 ' "$(_get desc)" "$(_get depends)" "$(_get depends_musl)" "$(_get provides)" "$(_get conflicts)" "$(_get triggers)" \
+  "$(_get conffiles) $(_get backup)" \
   "$(declare -F "package_${v}" >/dev/null 2>&1 && echo 1 || echo 0)"
 """
         sp_res = subprocess.run(
@@ -388,7 +444,7 @@ print(json.dumps({
         env_sp = dict(run_env)
         env_sp["PKGDIR"] = str(stage_sp)
         _run_recipe_phase(recipe_path, sp_fn, env_sp, srcdir)
-        _sanitize_stage_dir(stage_sp)
+        _sanitize_stage_dir(stage_sp, opts)
         sp_deps_raw = sp_meta["depends_musl"] if (libc == "musl" and sp_meta["depends_musl"]) else sp_meta["depends"]
         pkginfo_sp = PkgInfo(
             name=sp,
@@ -402,8 +458,9 @@ print(json.dumps({
             provides=_split_words(sp_meta["provides"]),
             conflicts=_split_words(sp_meta["conflicts"]),
             triggers=_split_words(sp_meta["triggers"]),
+            conffiles=_split_words(sp_meta.get("conffiles", "")),
         )
-        built.append(pack_package(stage_sp, pkginfo_sp, repo_dir))
+        built.append(pack_package(stage_sp, pkginfo_sp, repo_dir, zstd_level=zstd_level))
         shutil.rmtree(stage_sp, ignore_errors=True)
 
     want_32 = (
@@ -432,7 +489,7 @@ print(json.dumps({
         if meta["has_build_32"]:
             _run_recipe_phase(recipe_path, "build_32", env_32, srcdir)
         _run_recipe_phase(recipe_path, "package_32", env_32, srcdir)
-        _sanitize_stage_dir(stage_32)
+        _sanitize_stage_dir(stage_32, opts)
 
         if meta["depends_32"].strip():
             deps_32 = _split_words(meta["depends_32"])
@@ -457,10 +514,11 @@ print(json.dumps({
             depends=deps_32,
             triggers=_split_words(meta["triggers"]),
         )
-        built.append(pack_package(stage_32, pkginfo_32, repo_dir))
+        built.append(pack_package(stage_32, pkginfo_32, repo_dir, zstd_level=zstd_level))
         shutil.rmtree(stage_32, ignore_errors=True)
 
     shutil.rmtree(work_base, ignore_errors=True)
     shutil.rmtree(stage_64, ignore_errors=True)
-    build_index(repo_dir)
+    if not no_index:
+        build_index(repo_dir)
     return built

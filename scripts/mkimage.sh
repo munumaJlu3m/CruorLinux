@@ -87,8 +87,24 @@ truncate -s "${ESP_SIZE_MB}M" "$ESP_IMG"
 mkfs.fat -F 32 -n "CRUOR_EFI" "$ESP_IMG" >/dev/null
 
 LIMINE_CONF="$WORK/limine.conf"
-sed -e "s/__ROOT_PARTUUID__/${ROOT_UUID}/g" \
-    "$CRUOR_ROOT/overlay/boot/limine.conf" > "$LIMINE_CONF"
+UCODE_LINES=""
+for ucode in intel-ucode.img amd-ucode.img; do
+    if [ -f "$ROOTFS/boot/$ucode" ]; then
+        UCODE_LINES="${UCODE_LINES}    module_path: boot():/${ucode}\n"
+    fi
+done
+python3 - "$CRUOR_ROOT/overlay/boot/limine.conf" "$LIMINE_CONF" "$ROOT_UUID" "$UCODE_LINES" <<'PY'
+import sys
+from pathlib import Path
+src, dst, puuid, ucode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].replace("\\n", "\n")
+txt = Path(src).read_text(encoding="utf-8").replace("__ROOT_PARTUUID__", puuid)
+out = []
+for line in txt.splitlines(True):
+    out.append(line)
+    if line.lstrip().startswith("path: boot():/vmlinuz-cruor") and ucode:
+        out.append(ucode)
+Path(dst).write_text("".join(out), encoding="utf-8")
+PY
 
 mmd -i "$ESP_IMG" ::/EFI ::/EFI/BOOT
 mcopy -i "$ESP_IMG" "$LIMINE_EFI" ::/EFI/BOOT/BOOTX64.EFI
@@ -99,14 +115,14 @@ done
 
 # 2. Собираем Btrfs-раздел с subvolumes @, @home, @snapshots без mount -o loop
 BTRFS_STAGE="$WORK/btrfs-stage"
-mkdir -p "$BTRFS_STAGE/@" "$BTRFS_STAGE/@home" "$BTRFS_STAGE/@snapshots"
+mkdir -p "$BTRFS_STAGE/@" "$BTRFS_STAGE/@home" "$BTRFS_STAGE/@games" "$BTRFS_STAGE/@persist" "$BTRFS_STAGE/@snapshots"
 cp -a "$ROOTFS"/. "$BTRFS_STAGE/@/"
 if [ "$DESKTOP" = "yes" ]; then
     echo "[mkimage] Installing cruor-desktop stack into staging rootfs..."
     "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg install \
         --root "$BTRFS_STAGE/@" cruor-desktop >/dev/null
 fi
-mkdir -p "$BTRFS_STAGE/@/.snapshots" "$BTRFS_STAGE/@/home" "$BTRFS_STAGE/@/boot"
+mkdir -p "$BTRFS_STAGE/@/.snapshots" "$BTRFS_STAGE/@/home" "$BTRFS_STAGE/@/games" "$BTRFS_STAGE/@/persist" "$BTRFS_STAGE/@/boot"
 rm -rf "$BTRFS_STAGE/@/boot"/*
 
 # Обеспечиваем актуальный modules.dep даже если rootfs собирался без host depmod
@@ -139,10 +155,25 @@ if [ "$DESKTOP" = "yes" ]; then
     fi
     if ! grep -q '^cruor:' "$BTRFS_STAGE/@/etc/group"; then
         echo 'cruor:x:1000:' >> "$BTRFS_STAGE/@/etc/group"
-        for grp in audio video input render seat wheel users; do
-            sed -i -E "s/^(${grp}:x:[0-9]+:)(.*)$/\1\2,cruor/; s/:,/:/g" "$BTRFS_STAGE/@/etc/group"
-        done
     fi
+    python3 - "$BTRFS_STAGE/@/etc/group" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+targets = {"audio", "video", "input", "render", "seat", "wheel", "users"}
+lines = []
+for ln in p.read_text(encoding="utf-8").splitlines():
+    parts = ln.split(":")
+    if len(parts) == 4 and parts[0] in targets:
+        members = [m for m in parts[3].split(",") if m]
+        if "cruor" not in members:
+            members.append("cruor")
+        parts[3] = ",".join(members)
+        lines.append(":".join(parts))
+    else:
+        lines.append(ln)
+p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
     if ! grep -q '^cruor:' "$BTRFS_STAGE/@/etc/shadow"; then
         cruor_hash="$(openssl passwd -6 -salt cruordesk cruor)"
         echo "cruor:${cruor_hash}:20000:0:99999:7:::" >> "$BTRFS_STAGE/@/etc/shadow"
@@ -167,6 +198,8 @@ _run_btrfs_mkfs() {
         --rootdir "$BTRFS_STAGE" \
         --subvol "rw:@" \
         --subvol "rw:@home" \
+        --subvol "rw:@games" \
+        --subvol "rw:@persist" \
         --subvol "rw:@snapshots" \
         "$ROOT_IMG" >/dev/null
 }
@@ -181,6 +214,8 @@ else
             --rootdir "$1" \
             --subvol "rw:@" \
             --subvol "rw:@home" \
+            --subvol "rw:@games" \
+            --subvol "rw:@persist" \
             --subvol "rw:@snapshots" \
             "$2" >/dev/null
     ' _ "$BTRFS_STAGE" "$ROOT_IMG"
