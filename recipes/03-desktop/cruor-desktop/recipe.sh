@@ -1,13 +1,13 @@
 pkgname="cruor-desktop"
 pkgver="0.1"
-pkgrel="6"
-pkgdesc="CruorLinux desktop meta-package (seatd + dbus + ly + cruor-wm + labwc + XWayland + PipeWire + foot + fuzzel + fastfetch)"
+pkgrel="10"
+pkgdesc="CruorLinux desktop base stack"
 pkgtype="repack"
 arch="x86_64"
 libc_support="glibc musl"
 multilib="no"
-depends="seatd dbus linux-pam pam_rundir ly wlroots cruor-wm labwc xorg-xwayland mesa pipewire wireplumber alsa-lib foot fuzzel fastfetch dejavu-fonts xeyes"
-depends_musl="seatd dbus linux-pam pam_rundir ly wlroots cruor-wm labwc xorg-xwayland mesa pipewire wireplumber alsa-lib foot fuzzel fastfetch dejavu-fonts xeyes"
+depends="seatd dbus iwd bluez linux-pam pam_rundir ly wlroots xorg-xwayland mesa pipewire wireplumber alsa-lib foot fuzzel fastfetch dejavu-fonts wl-clipboard grim slurp brightnessctl mako swaylock xdg-desktop-portal xdg-desktop-portal-wlr flatpak cruor-aur"
+depends_musl="seatd dbus iwd bluez linux-pam pam_rundir ly wlroots xorg-xwayland mesa pipewire wireplumber alsa-lib foot fuzzel fastfetch dejavu-fonts wl-clipboard grim slurp brightnessctl mako swaylock xdg-desktop-portal xdg-desktop-portal-wlr flatpak"
 
 source=""
 sha256=""
@@ -16,11 +16,12 @@ package() {
     install -d "$PKGDIR/etc/xdg/labwc" "$PKGDIR/etc/skel/.config/labwc" "$PKGDIR/usr/bin"
 
     cat > "$PKGDIR/etc/xdg/labwc/autostart" <<'EOF'
-# Audio stack runs strictly inside the Wayland desktop session (0 MB overhead in bare TTY)
+# Audio and notifications run only inside the desktop session
 /usr/bin/pipewire >/dev/null 2>&1 &
 sleep 0.2
 /usr/bin/pipewire-pulse >/dev/null 2>&1 &
 /usr/bin/wireplumber >/dev/null 2>&1 &
+/usr/bin/mako >/dev/null 2>&1 &
 EOF
 
     cat > "$PKGDIR/etc/xdg/labwc/rc.xml" <<'EOF'
@@ -58,7 +59,6 @@ EOF
     cp -a "$PKGDIR/etc/xdg/labwc/rc.xml" "$PKGDIR/etc/skel/.config/labwc/"
     cp -a "$PKGDIR/etc/xdg/labwc/menu.xml" "$PKGDIR/etc/skel/.config/labwc/"
 
-    # Seed dark default theme + fastfetch terminal greeting in /etc/skel
     install -d "$PKGDIR/etc/skel/.config/cruor-wm" "$PKGDIR/etc/skel/.config/foot" "$PKGDIR/etc/skel/.config/fuzzel" "$PKGDIR/etc/skel/.config/fastfetch"
     if [ -x /usr/bin/cruor-theme ]; then
         HOME="$PKGDIR/etc/skel" XDG_CONFIG_HOME="$PKGDIR/etc/skel/.config" /usr/bin/cruor-theme crimson-noir >/dev/null 2>&1 || true
@@ -72,7 +72,7 @@ EOF
 EOF
 
     cat > "$PKGDIR/etc/skel/.bashrc" <<'EOF'
-export PATH="/usr/bin"
+export PATH="/usr/local/bin:/usr/bin"
 PS1='\u@\h:\w\$ '
 if [ -z "${LANG:-}" ] || [ "$LANG" = "C" ]; then
     export LANG="C.UTF-8"
@@ -90,7 +90,6 @@ EOF
 
     cat > "$PKGDIR/usr/bin/cruor-wayland" <<'EOF'
 #!/bin/sh
-# Start labwc + PipeWire session directly from TTY or DM with isolated session D-Bus
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
     export XDG_RUNTIME_DIR="/run/user/$(id -u)"
     if [ ! -d "$XDG_RUNTIME_DIR" ]; then

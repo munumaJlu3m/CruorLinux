@@ -101,14 +101,14 @@ python3 -c '
 import json, sys
 keys = [
     "pkgname", "pkgver", "pkgrel", "pkgdesc", "pkgtype", "arch",
-    "libc_support", "multilib", "depends", "depends_musl", "depends_32",
+    "libc_support", "multilib", "subpackages", "depends", "depends_musl", "depends_32",
     "makedepends", "provides", "conflicts", "triggers", "source", "sha256",
 ]
 vals = sys.argv[1:]
 print(json.dumps(dict(zip(keys + ["has_prepare", "has_build", "has_package", "has_build_32", "has_package_32"], vals))))
 ' \
   "${pkgname:-}" "${pkgver:-}" "${pkgrel:-1}" "${pkgdesc:-}" "${pkgtype:-source}" "${arch:-x86_64}" \
-  "${libc_support[*]:-glibc}" "${multilib:-no}" "${depends[*]:-}" "${depends_musl[*]:-}" "${depends_32[*]:-}" \
+  "${libc_support[*]:-glibc}" "${multilib:-no}" "${subpackages[*]:-}" "${depends[*]:-}" "${depends_musl[*]:-}" "${depends_32[*]:-}" \
   "${makedepends[*]:-}" "${provides[*]:-}" "${conflicts[*]:-}" "${triggers[*]:-}" "${source[*]:-}" "${sha256[*]:-}" \
   "$(_fn prepare)" "$(_fn build)" "$(_fn package)" "$(_fn build_32)" "$(_fn package_32)"
 """
@@ -349,6 +349,62 @@ def build_recipe(
     built: list[Path] = [
         pack_package(stage_64, pkginfo_64, repo_dir, install_script=install_script)
     ]
+
+    for sp in _split_words(meta.get("subpackages", "")):
+        sp_var = sp.replace("-", "_")
+        sp_fn = f"package_{sp_var}"
+        sp_query = r"""
+set -euo pipefail
+export RECIPE_DIR="$(cd "$(dirname "$1")" && pwd)"
+source "$1"
+v="$2"
+_get() { eval "printf '%s' \"\${subpkg_${v}_${1}[*]:-}\""; }
+python3 -c '
+import json, sys
+print(json.dumps({
+    "desc": sys.argv[1], "depends": sys.argv[2], "depends_musl": sys.argv[3],
+    "provides": sys.argv[4], "conflicts": sys.argv[5], "triggers": sys.argv[6],
+    "has_fn": sys.argv[7] == "1",
+}))
+' "$(_get desc)" "$(_get depends)" "$(_get depends_musl)" "$(_get provides)" "$(_get conflicts)" "$(_get triggers)" \
+  "$(declare -F "package_${v}" >/dev/null 2>&1 && echo 1 || echo 0)"
+"""
+        sp_res = subprocess.run(
+            ["bash", "-c", sp_query, "_", str(recipe_path), sp_var],
+            env=run_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if sp_res.returncode != 0:
+            raise RecipeError(f"Failed inspecting subpackage {sp} in {recipe_path}: {sp_res.stderr}")
+        sp_meta = json.loads(sp_res.stdout)
+        if not sp_meta["has_fn"]:
+            raise RecipeError(f"Recipe {recipe_path} missing {sp_fn}() for subpackage {sp}")
+        stage_sp = Path(profile_env["CRUOR_BUILD_DIR"]) / "stage" / f"{sp}-{libc}"
+        if stage_sp.exists():
+            shutil.rmtree(stage_sp)
+        stage_sp.mkdir(parents=True, exist_ok=True)
+        env_sp = dict(run_env)
+        env_sp["PKGDIR"] = str(stage_sp)
+        _run_recipe_phase(recipe_path, sp_fn, env_sp, srcdir)
+        _sanitize_stage_dir(stage_sp)
+        sp_deps_raw = sp_meta["depends_musl"] if (libc == "musl" and sp_meta["depends_musl"]) else sp_meta["depends"]
+        pkginfo_sp = PkgInfo(
+            name=sp,
+            version=meta["pkgver"],
+            release=meta["pkgrel"],
+            arch=meta["arch"],
+            libc=libc,
+            pkgtype=meta["pkgtype"],
+            description=sp_meta["desc"] or meta["pkgdesc"],
+            depends=_split_words(sp_deps_raw),
+            provides=_split_words(sp_meta["provides"]),
+            conflicts=_split_words(sp_meta["conflicts"]),
+            triggers=_split_words(sp_meta["triggers"]),
+        )
+        built.append(pack_package(stage_sp, pkginfo_sp, repo_dir))
+        shutil.rmtree(stage_sp, ignore_errors=True)
 
     want_32 = (
         build_32bit

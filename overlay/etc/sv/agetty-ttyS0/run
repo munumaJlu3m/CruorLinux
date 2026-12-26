@@ -1,2 +1,5 @@
 #!/bin/sh
+if [ -f /etc/cruor-live-autologin ]; then
+    exec /usr/bin/setsid -w /usr/bin/agetty --autologin root -L ttyS0 115200 vt100
+fi
 exec /usr/bin/setsid -w /usr/bin/agetty -L ttyS0 115200 vt100

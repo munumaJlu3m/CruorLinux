@@ -1,13 +1,13 @@
 pkgname="mesa"
 pkgver="26.3.2"
-pkgrel="1"
-pkgdesc="Open-source OpenGL/EGL/GBM drivers (virgl/softpipe for QEMU & GLVND host layer)"
+pkgrel="3"
+pkgdesc="Open-source OpenGL/EGL/GBM/Vulkan drivers (Intel Iris/ANV, AMD RadeonSI/RADV, Nouveau, Zink, VirtIO, LLVMpipe)"
 pkgtype="source"
 arch="x86_64"
-libc_support="glibc musl"
+libc_support="glibc"
 multilib="yes"
-depends="glibc gcc-libs expat zlib-ng zstd elfutils libdrm libglvnd wayland libx11 libxcb libxext libxshmfence libxxf86vm libxrandr libdisplay-info"
-depends_musl="musl gcc-libs expat zlib-ng zstd elfutils libdrm libglvnd wayland libx11 libxcb libxext libxshmfence libxxf86vm libxrandr libdisplay-info"
+depends="glibc gcc-libs expat zlib-ng zstd elfutils libdrm libglvnd wayland libx11 libxcb libxext libxshmfence libxxf86vm libxrandr libdisplay-info vulkan-loader llvm-libs spirv-tools"
+makedepends="meson ninja pkgconf python python-mako python-yaml glslang llvm spirv-llvm-translator"
 triggers="ldconfig"
 
 source="https://archive.mesa3d.org/mesa-${pkgver}.tar.xz"
@@ -21,8 +21,10 @@ build() {
         --sysconfdir=/etc \
         --buildtype=release \
         -Dplatforms=x11,wayland \
-        -Dgallium-drivers=softpipe,virgl \
-        -Dvulkan-drivers= \
+        -Dgallium-drivers=llvmpipe,softpipe,virgl,radeonsi,iris,crocus,nouveau,zink \
+        -Dvulkan-drivers=amd,intel,intel_hasvk \
+        -Dintel-rt=disabled \
+        -Damd-use-llvm=false \
         -Dglvnd=enabled \
         -Degl=enabled \
         -Dgbm=enabled \
@@ -30,10 +32,14 @@ build() {
         -Dgles1=disabled \
         -Dgles2=enabled \
         -Dopengl=true \
-        -Dllvm=disabled \
-        -Ddraw-use-llvm=false \
+        -Dllvm=enabled \
+        -Dshared-llvm=enabled \
+        -Ddraw-use-llvm=true \
+        -Dmesa-clc=enabled \
+        -Dinstall-mesa-clc=true \
+        -Dinstall-precomp-compiler=true \
         -Dgallium-va=disabled \
-        -Dspirv-tools=disabled \
+        -Dspirv-tools=enabled \
         -Dlibunwind=disabled \
         -Dlmsensors=disabled \
         -Dvalgrind=disabled
@@ -42,10 +48,20 @@ build() {
 
 package() {
     DESTDIR="$PKGDIR" meson install -C build
+    rm -rf "$WORKDIR/clc-tools"
+    mkdir -p "$WORKDIR/clc-tools"
+    if [ -x "$PKGDIR/usr/bin/mesa_clc" ]; then
+        mv "$PKGDIR/usr/bin/mesa_clc" "$WORKDIR/clc-tools/"
+    fi
+    if [ -x "$PKGDIR/usr/bin/vtn_bindgen2" ]; then
+        mv "$PKGDIR/usr/bin/vtn_bindgen2" "$WORKDIR/clc-tools/"
+    fi
+    rmdir "$PKGDIR/usr/bin" 2>/dev/null || true
 }
 
 build_32() {
     rm -rf build32
+    PATH="$WORKDIR/clc-tools:$PATH" \
     CC="${CC:-gcc} -m32" CXX="${CXX:-g++} -m32" \
     CFLAGS="$CFLAGS_32" CXXFLAGS="$CFLAGS_32" LDFLAGS="$LDFLAGS_COMMON" \
     PKG_CONFIG_LIBDIR="/usr/lib32/pkgconfig" \
@@ -55,8 +71,10 @@ build_32() {
         --sysconfdir=/etc \
         --buildtype=release \
         -Dplatforms=x11,wayland \
-        -Dgallium-drivers=softpipe,virgl \
-        -Dvulkan-drivers= \
+        -Dgallium-drivers=softpipe,virgl,radeonsi,iris,crocus,nouveau,zink \
+        -Dvulkan-drivers=amd,intel,intel_hasvk \
+        -Dintel-rt=disabled \
+        -Damd-use-llvm=false \
         -Dglvnd=enabled \
         -Degl=enabled \
         -Dgbm=enabled \
@@ -66,12 +84,13 @@ build_32() {
         -Dopengl=true \
         -Dllvm=disabled \
         -Ddraw-use-llvm=false \
+        -Dmesa-clc=system \
         -Dgallium-va=disabled \
         -Dspirv-tools=disabled \
         -Dlibunwind=disabled \
         -Dlmsensors=disabled \
         -Dvalgrind=disabled
-    meson compile -C build32 -j"$BUILD_JOBS"
+    PATH="$WORKDIR/clc-tools:$PATH" meson compile -C build32 -j"$BUILD_JOBS"
 }
 
 package_32() {

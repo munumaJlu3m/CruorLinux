@@ -7,6 +7,10 @@ source "$CRUOR_ROOT/profiles/${CRUOR_LIBC:-glibc}-${CRUOR_ARCH:-x86_64}.env"
 
 IMG="${CRUOR_OUT_DIR}/cruor-${CRUOR_LIBC}-${CRUOR_ARCH}.img"
 IMG_SET="no"
+ISO="${CRUOR_OUT_DIR}/cruor-${CRUOR_ARCH}.iso"
+ISO_MODE="no"
+USB_MODE="no"
+ATTACH_DISK=""
 MEM="512M"
 MEM_SET="no"
 CPUS="2"
@@ -17,6 +21,10 @@ MEASURE="no"
 while [ $# -gt 0 ]; do
     case "$1" in
         --desktop) DESKTOP="yes"; shift ;;
+        --iso) ISO_MODE="yes"; shift ;;
+        --iso-path) ISO_MODE="yes"; ISO="$2"; shift 2 ;;
+        --usb) ISO_MODE="yes"; USB_MODE="yes"; shift ;;
+        --disk) ATTACH_DISK="$2"; shift 2 ;;
         --img) IMG="$2"; IMG_SET="yes"; shift 2 ;;
         --mem) MEM="$2"; MEM_SET="yes"; shift 2 ;;
         --cpus) CPUS="$2"; shift 2 ;;
@@ -31,11 +39,20 @@ if [ "$DESKTOP" = "yes" ]; then
     [ "$MEM_SET" = "no" ] && MEM="1536M"
 fi
 
+if [ "$ISO_MODE" = "yes" ] && [ "$MEM_SET" = "no" ]; then
+    MEM="2048M"
+fi
+
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "ERROR: qemu-system-x86_64 not installed on host (pacman -S qemu-base edk2-ovmf)" >&2
     exit 1
 fi
-if [ ! -f "$IMG" ]; then
+if [ "$ISO_MODE" = "yes" ]; then
+    if [ ! -f "$ISO" ]; then
+        echo "ERROR: ISO image not found: $ISO" >&2
+        exit 1
+    fi
+elif [ ! -f "$IMG" ]; then
     echo "ERROR: disk image not found: $IMG" >&2
     exit 1
 fi
@@ -84,6 +101,20 @@ if [ "$DESKTOP" = "yes" ]; then
     AUDIO_ARGS=("-audiodev" "none,id=snd0" "-device" "intel-hda" "-device" "hda-duplex,audiodev=snd0")
 fi
 
+MEDIA_ARGS=()
+if [ "$ISO_MODE" = "yes" ]; then
+    if [ "$USB_MODE" = "yes" ]; then
+        MEDIA_ARGS+=(-drive "if=none,id=cruor_usb,format=raw,readonly=on,file=$ISO" -device "qemu-xhci,id=xhci" -device "usb-storage,drive=cruor_usb,bootindex=1")
+    else
+        MEDIA_ARGS+=(-drive "if=none,id=cruor_cd,media=cdrom,readonly=on,file=$ISO" -device "ide-cd,drive=cruor_cd,bootindex=1")
+    fi
+    if [ -n "$ATTACH_DISK" ]; then
+        MEDIA_ARGS+=(-drive "if=virtio,format=raw,file=$ATTACH_DISK")
+    fi
+else
+    MEDIA_ARGS+=(-drive "if=virtio,format=raw,file=$IMG")
+fi
+
 QEMU_CMD=(
     qemu-system-x86_64
     "${ACCEL_ARGS[@]}"
@@ -91,7 +122,7 @@ QEMU_CMD=(
     -m "$MEM"
     -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
     -drive "if=pflash,format=raw,file=$OVMF_VARS"
-    -drive "if=virtio,format=raw,file=$IMG"
+    "${MEDIA_ARGS[@]}"
     -netdev "user,id=net0"
     -device "virtio-net-pci,netdev=net0,romfile="
     "${AUDIO_ARGS[@]}"

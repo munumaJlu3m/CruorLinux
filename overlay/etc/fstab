@@ -1,4 +1,4 @@
-# /etc/fstab для CruorLinux (Btrfs subvolumes, без initramfs)
+# /etc/fstab (Btrfs subvolumes, initramfs-free)
 PARTUUID=__ROOT_PARTUUID__  /            btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@           0 0
 PARTUUID=__ROOT_PARTUUID__  /home        btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@home       0 0
 PARTUUID=__ROOT_PARTUUID__  /.snapshots  btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@snapshots  0 0

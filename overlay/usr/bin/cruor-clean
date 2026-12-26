@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Run as root or via: doas cruor-clean" >&2
+    exit 1
+fi
+
+PERSIST_CONF="/etc/cruor-persist.conf"
+PERSIST_DIR="/persist"
+MODE="${1:-clean}"
+
+sync_persist() {
+    [ -f "$PERSIST_CONF" ] || return 0
+    mountpoint -q "$PERSIST_DIR" 2>/dev/null || return 0
+    while IFS= read -r rel || [ -n "$rel" ]; do
+        case "$rel" in
+            ""|\#*) continue ;;
+        esac
+        if [ -e "$rel" ]; then
+            dst="${PERSIST_DIR}${rel}"
+            mkdir -p "$(dirname "$dst")"
+            cp -a "$rel" "$dst"
+        fi
+    done < "$PERSIST_CONF"
+}
+
+restore_persist() {
+    [ -f "$PERSIST_CONF" ] || return 0
+    mountpoint -q "$PERSIST_DIR" 2>/dev/null || return 0
+    while IFS= read -r rel || [ -n "$rel" ]; do
+        case "$rel" in
+            ""|\#*) continue ;;
+        esac
+        src="${PERSIST_DIR}${rel}"
+        if [ -e "$src" ]; then
+            mkdir -p "$(dirname "$rel")"
+            cp -a "$src" "$rel"
+        fi
+    done < "$PERSIST_CONF"
+}
+
+case "$MODE" in
+    --restore-persist)
+        restore_persist
+        exit 0
+        ;;
+    --dry-run)
+        if [ -f /etc/cruor-world ]; then
+            cruor-pkg autoremove --dry-run
+        fi
+        exit 0
+        ;;
+    clean|--clean|"")
+        sync_persist
+        if [ -f /etc/cruor-world ]; then
+            cruor-pkg autoremove || true
+        fi
+        rm -rf /var/cache/* /var/tmp/* /var/db/cruor/cache/* 2>/dev/null || true
+        find /var/log -type f -size +2M -exec truncate -s 0 {} + 2>/dev/null || true
+        if command -v cruor-snap >/dev/null 2>&1; then
+            cruor-snap prune || true
+        fi
+        sync_persist
+        echo "cruor-clean: done"
+        ;;
+    *)
+        echo "Usage: cruor-clean [--dry-run|--restore-persist]" >&2
+        exit 2
+        ;;
+esac

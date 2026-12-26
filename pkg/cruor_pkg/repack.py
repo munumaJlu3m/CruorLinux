@@ -36,15 +36,23 @@ STEAM_DEFAULT_DEPENDS = [
     "freetype-32bit", "fontconfig", "fontconfig-32bit", "nspr", "nss",
 ]
 
-CHROMIUM_DEFAULT_DEPENDS = [
+CHROME_DEFAULT_DEPENDS = [
     "glibc", "gcc-libs", "glib", "nspr", "nss", "at-spi2-core", "dbus",
     "cups", "expat", "libxcb", "libxkbcommon", "alsa-lib", "mesa", "libx11",
     "libxext", "cairo", "pango", "eudev", "libxcomposite", "libxdamage",
     "libxfixes", "libxrandr", "dejavu-fonts",
 ]
 
+FIREFOX_DEFAULT_DEPENDS = [
+    "glibc", "gcc-libs", "gtk3", "glib", "nspr", "nss", "dbus", "cairo",
+    "pango", "freetype", "fontconfig", "gdk-pixbuf", "alsa-lib", "libx11",
+    "libxext", "libxfixes", "libxi", "libxrandr", "libxcursor", "libxdamage",
+    "libxcomposite", "dejavu-fonts",
+]
+
 DEFAULT_UPSTREAMS = {
     "ungoogled-chromium": "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-portablelinux/releases/latest",
+    "firefox": "https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US",
     "steam": "https://repo.steampowered.com/steam/archive/stable/steam_latest.deb",
 }
 
@@ -225,7 +233,7 @@ def _repack_ungoogled_chromium(
             encoding="utf-8",
         )
 
-        deps = list(existing.depends) if (existing and existing.depends) else list(CHROMIUM_DEFAULT_DEPENDS)
+        deps = list(existing.depends) if (existing and existing.depends) else list(CHROME_DEFAULT_DEPENDS)
         info = PkgInfo(
             name="ungoogled-chromium",
             version=ver,
@@ -306,6 +314,101 @@ def _repack_steam(
         return db.install_archive(archive, force=force, check_deps=True)
 
 
+def _repack_firefox(
+    root: Path,
+    db: CruorDB,
+    installed: dict[str, PkgInfo],
+    *,
+    force: bool = False,
+    dl_url: str = "",
+) -> PkgInfo | None:
+    target = dl_url or DEFAULT_UPSTREAMS["firefox"]
+    req = urllib.request.Request(target, method="HEAD", headers={"User-Agent": "cruor-pkg/0.2"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            final_url = resp.geturl()
+    except (urllib.error.URLError, urllib.error.HTTPError, OSError):
+        final_url = target
+
+    fname = final_url.rstrip("/").rsplit("/", 1)[-1]
+    ver = ""
+    if fname.startswith("firefox-") and ".tar." in fname:
+        ver = fname.removeprefix("firefox-").split(".tar.", 1)[0]
+    existing = installed.get("firefox")
+    if ver and not force and existing is not None and not is_newer_version(ver, "1", existing.version, existing.release):
+        return None
+
+    cache_parent = root / "var" / "tmp"
+    cache_parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="cruor-repack-ff-", dir=cache_parent) as td:
+        tmp = Path(td)
+        tarball = tmp / (fname if ".tar." in fname else "firefox.tar.xz")
+        _http_download(final_url, tarball)
+        if not ver:
+            app_ini = subprocess.run(
+                ["tar", "-xO", "-f", str(tarball), "firefox/application.ini"],
+                capture_output=True, text=True, check=False,
+            ).stdout
+            for line in app_ini.splitlines():
+                if line.startswith("Version="):
+                    ver = line.split("=", 1)[1].strip()
+                    break
+        if not ver:
+            ver = "latest"
+        if not force and existing is not None and not is_newer_version(ver, "1", existing.version, existing.release):
+            return None
+
+        stage = tmp / "stage"
+        app_dir = stage / "usr" / "lib" / "firefox"
+        bin_dir = stage / "usr" / "bin"
+        desk_dir = stage / "usr" / "share" / "applications"
+        icon_dir = stage / "usr" / "share" / "icons" / "hicolor" / "128x128" / "apps"
+        for d in (app_dir, bin_dir, desk_dir, icon_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+        subprocess.run(
+            ["tar", "--no-same-owner", "--strip-components=1", "-xf", str(tarball), "-C", str(app_dir)],
+            check=True,
+        )
+        for exe in ("firefox", "firefox-bin"):
+            p = app_dir / exe
+            if p.is_file():
+                p.chmod(0o755)
+        logo = app_dir / "browser" / "chrome" / "icons" / "default" / "default128.png"
+        if logo.is_file():
+            shutil.copy2(logo, icon_dir / "firefox.png")
+
+        wrapper = bin_dir / "firefox"
+        wrapper.write_text(
+            "#!/bin/sh\nif [ -n \"${WAYLAND_DISPLAY:-}\" ] && [ -z \"${MOZ_ENABLE_WAYLAND:-}\" ]; then\n"
+            "    export MOZ_ENABLE_WAYLAND=1\nfi\nexec /usr/lib/firefox/firefox \"$@\"\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        (desk_dir / "firefox.desktop").write_text(
+            "[Desktop Entry]\nVersion=1.0\nName=Firefox\nGenericName=Web Browser\n"
+            "Comment=Browse the Web\nExec=/usr/bin/firefox %u\nTerminal=false\n"
+            "Type=Application\nIcon=firefox\nCategories=Network;WebBrowser;\n"
+            "MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\n",
+            encoding="utf-8",
+        )
+
+        deps = list(existing.depends) if (existing and existing.depends) else list(FIREFOX_DEFAULT_DEPENDS)
+        info = PkgInfo(
+            name="firefox",
+            version=ver,
+            release="1",
+            arch="x86_64",
+            libc=existing.libc if existing else "glibc",
+            pkgtype="repack",
+            description="Mozilla Firefox web browser (local upstream repack)",
+            depends=deps,
+        )
+        pkg_out = tmp / "pkg"
+        archive = pack_package(stage, info, pkg_out)
+        return db.install_archive(archive, force=force, check_deps=True)
+
+
 def sync_upstream_packages(
     targets: list[str] | None,
     root: Path,
@@ -328,6 +431,11 @@ def sync_upstream_packages(
         if name == "ungoogled-chromium":
             res = _repack_ungoogled_chromium(
                 root, db, installed, force=force, api_url=overrides.get(name, "")
+            )
+            results.append((name, "updated" if res else "up-to-date", res))
+        elif name == "firefox":
+            res = _repack_firefox(
+                root, db, installed, force=force, dl_url=overrides.get(name, "")
             )
             results.append((name, "updated" if res else "up-to-date", res))
         elif name == "steam":

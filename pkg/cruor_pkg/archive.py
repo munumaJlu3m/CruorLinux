@@ -248,9 +248,9 @@ def extract_payload(archive_path: Path, root: Path) -> None:
                         continue
                     if not target.exists():
                         target.mkdir(parents=True, exist_ok=True)
-                        os.chmod(target, member.mode & 0o7777)
                         if is_root_uid:
                             os.chown(target, member.uid, member.gid)
+                        os.chmod(target, member.mode & 0o7777)
                     continue
 
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -279,9 +279,9 @@ def extract_payload(archive_path: Path, root: Path) -> None:
                     try:
                         with tmp_path.open("wb") as dst_f:
                             shutil.copyfileobj(src_f, dst_f, length=1024 * 1024)
-                        os.chmod(tmp_path, member.mode & 0o7777)
                         if is_root_uid:
                             os.chown(tmp_path, member.uid, member.gid)
+                        os.chmod(tmp_path, member.mode & 0o7777)
                         os.replace(tmp_path, target)
                     finally:
                         if os.path.lexists(tmp_path):

@@ -120,8 +120,9 @@ fi
 cp -a "$CRUOR_ROOT/overlay"/. "$BTRFS_STAGE/@/"
 sed -i "s|repo-glibc-x86_64|repo-${CRUOR_LIBC}-${CRUOR_ARCH}|g" "$BTRFS_STAGE/@/etc/cruor-pkg.conf" || true
 [ -f "$BTRFS_STAGE/@/etc/shadow" ] && chmod 0600 "$BTRFS_STAGE/@/etc/shadow"
-[ -f "$BTRFS_STAGE/@/usr/bin/cruor-install" ] && chmod 0755 "$BTRFS_STAGE/@/usr/bin/cruor-install"
-[ -f "$BTRFS_STAGE/@/usr/bin/cruor-snap" ] && chmod 0755 "$BTRFS_STAGE/@/usr/bin/cruor-snap"
+for tool_bin in cruor-install cruor-snap cruor-check cruor-update; do
+    [ -f "$BTRFS_STAGE/@/usr/bin/$tool_bin" ] && chmod 0755 "$BTRFS_STAGE/@/usr/bin/$tool_bin"
+done
 chmod +x "$BTRFS_STAGE/@/etc/runit"/{1,2,3,ctrlaltdel}
 find "$BTRFS_STAGE/@/etc/sv" -name 'run' -exec chmod +x {} +
 

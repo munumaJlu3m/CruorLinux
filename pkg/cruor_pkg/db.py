@@ -61,6 +61,51 @@ PROTECTED_DIRS = frozenset(
 USRMERGE_SYMLINK_DIRS = frozenset({"bin", "sbin", "lib", "lib32", "lib64", "usr/lib64", "usr/sbin"})
 
 
+def world_file_path(root: Path) -> Path:
+    return root / "etc" / "cruor-world"
+
+
+def read_world(root: Path) -> list[str]:
+    wf = world_file_path(root)
+    if not wf.is_file():
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in wf.read_text(encoding="utf-8", errors="ignore").splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def write_world(root: Path, names: list[str]) -> Path:
+    wf = world_file_path(root)
+    wf.parent.mkdir(parents=True, exist_ok=True)
+    clean = sorted({n.strip() for n in names if n.strip()})
+    body = "# Explicit packages for CruorLinux (used by cruor-pkg autoremove/apply)\n"
+    if clean:
+        body += "\n".join(clean) + "\n"
+    wf.write_text(body, encoding="utf-8")
+    return wf
+
+
+def add_to_world(root: Path, names: list[str]) -> list[str]:
+    cur = read_world(root)
+    merged = sorted(set(cur) | {n.strip() for n in names if n.strip()})
+    write_world(root, merged)
+    return merged
+
+
+def remove_from_world(root: Path, names: list[str]) -> list[str]:
+    cur = read_world(root)
+    drop = {n.strip() for n in names}
+    updated = [n for n in cur if n not in drop]
+    if cur or world_file_path(root).is_file():
+        write_world(root, updated)
+    return updated
+
+
 class CruorDB:
     """Manages installed packages under <root>/var/db/cruor/installed."""
 
@@ -291,6 +336,48 @@ class CruorDB:
                 run_triggers(set(info.triggers), self.root)
 
         return info
+
+    def find_orphans(self, world_names: list[str]) -> list[str]:
+        """Return installed package names not reachable from world_names."""
+        installed = self.list_installed()
+        if not world_names:
+            return []
+        provided_map: dict[str, list[str]] = {}
+        for name, info in installed.items():
+            for token in (name, *info.provides):
+                provided_map.setdefault(token, []).append(name)
+
+        keep: set[str] = set()
+        stack: list[str] = [n for n in world_names if n in installed]
+        while stack:
+            cur = stack.pop()
+            if cur in keep or cur not in installed:
+                continue
+            keep.add(cur)
+            for dep in installed[cur].depends:
+                for owner in provided_map.get(dep, ()):
+                    if owner not in keep:
+                        stack.append(owner)
+        return sorted(set(installed) - keep)
+
+    def autoremove_orphans(self, world_names: list[str], *, dry_run: bool = False) -> list[PkgInfo]:
+        """Remove installed packages not reachable from world_names."""
+        orphans = self.find_orphans(world_names)
+        if not orphans or dry_run:
+            return [self.list_installed()[n] for n in orphans] if dry_run else []
+
+        removed: list[PkgInfo] = []
+        triggers_to_run: set[str] = set()
+        for name in orphans:
+            installed = self.list_installed()
+            if name not in installed:
+                continue
+            info = self.remove_package(name, force=True, run_triggers_now=False)
+            removed.append(info)
+            triggers_to_run.update(info.triggers)
+        if triggers_to_run:
+            run_triggers(triggers_to_run, self.root)
+        return removed
 
     def verify_package(self, name: str | None = None) -> list[str]:
         """Verify installed files match recorded types, symlinks, and SHA-256 digests."""

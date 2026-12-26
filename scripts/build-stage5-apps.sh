@@ -29,6 +29,7 @@ STAGE5B_PACKAGES=(
     nss
     cups
     at-spi2-core
+    gtk3
     eglexternalplatform
     egl-wayland
     egl-gbm
@@ -36,14 +37,16 @@ STAGE5B_PACKAGES=(
     vulkan-tools
     nvidia-utils
     ungoogled-chromium
+    firefox
     steam
+    cruor-aur
     cruor-desktop
 )
 
 for pkg in "${STAGE5B_PACKAGES[@]}"; do
     if [ "${CRUOR_LIBC}" != "glibc" ]; then
         case "$pkg" in
-            nvidia-utils|ungoogled-chromium|steam)
+            nvidia-utils|ungoogled-chromium|firefox|steam)
                 echo "[stage5b] Skipping glibc-only repack for ${CRUOR_LIBC}: $pkg"
                 continue
                 ;;

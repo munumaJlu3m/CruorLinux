@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+_modprobe_as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v doas >/dev/null 2>&1; then
+        doas "$@"
+    else
+        echo "gpu-off: root privileges required" >&2
+        exit 1
+    fi
+}
+
+if [ ! -d /sys/module/nvidia ]; then
+    echo "NVIDIA GPU already unloaded."
+    exit 0
+fi
+
+for mod in nvidia_drm nvidia_modeset nvidia_uvm nvidia; do
+    if [ -d "/sys/module/$mod" ]; then
+        _modprobe_as_root /sbin/modprobe -r "$mod" || {
+            echo "gpu-off: failed to unload $mod (close apps using GPU first)" >&2
+            exit 1
+        }
+    fi
+done
+
+echo "NVIDIA GPU unloaded."

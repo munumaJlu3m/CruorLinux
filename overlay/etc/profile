@@ -1,4 +1,6 @@
-export PATH="/usr/bin"
+export PATH="/usr/local/bin:/usr/bin"
+export SVDIR="/var/service"
+export XDG_DATA_DIRS="/usr/local/share:/usr/share:/var/lib/flatpak/exports/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
 if [ -z "${LANG:-}" ] || [ "$LANG" = "C" ]; then
     export LANG="C.UTF-8"
 fi

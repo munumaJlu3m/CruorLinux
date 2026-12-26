@@ -1,111 +1,75 @@
 # CruorLinux
 
-[English](#english) · [Русский](#русский) · [Screenshots (`screens.md`)](screens.md)
-
----
-
-<a id="english"></a>
-
-## English
-
-Minimalist x86_64 Linux distribution built from scratch for low idle RAM usage, clean desktop workflows, and gaming.
+Minimalist `x86_64` Linux distribution built from scratch for low idle RAM usage, clean tiling/floating Wayland workflows, and gaming.
 
 ![CruorLinux Desktop](docs/screens/desktop-crimson.png)
 
-### Core Stack
+## Core Stack
 
-- **Base:** `glibc` (`x86_64` + 32-bit `i686` multilib in `/usr/lib32`), `Linux 6.18.70` (direct UEFI boot without `initramfs`), `Limine`, `runit`, `eudev`, `Btrfs` (`@`, `@home`, `@snapshots`), `zram` (`zstd`).
-- **Desktop (`2-in-1`):** custom tiling Wayland compositor [`cruor-wm`](https://github.com/munumaJlu3m/cruor-wm) (with 5 dark themes + editable `~/.config/cruor-wm/cruorwm.conf`) and floating `labwc`, selectable in `ly`.
-- **Audio & Graphics:** `PipeWire` + `WirePlumber` (started only inside desktop sessions, zero RAM overhead in TTY), `seatd`, `XWayland`, `NVIDIA Open 620.85.02` + `nvidia-utils` (`64+32-bit`).
-- **Apps & Updates:** [`repo-glibc-x86_64`](https://github.com/munumaJlu3m/CruorLinux/releases/tag/repo-glibc-x86_64) hosts binary `.cruor.tar.zst` packages on GitHub Releases (`ungoogled-chromium`, `steam`, `nvidia-open`, `nvidia-utils`, `flatpak`).
+- **Base:** `glibc 2.44` (`x86_64` + 32-bit multilib in `/usr/lib32`), `Linux 6.18.70` (direct UEFI boot via `Limine 12.12.0`, no initramfs on installed systems), `intel-ucode` + `amd-ucode`, `runit`, `eudev`, `opendoas` (`doas`), `zram` (`zstd`).
+- **Storage & State:** Btrfs subvolumes (`@`, `@home`, `@games`, `@persist`, `@snapshots` capped at 2 states via `cruor-snap`), `tmpfs` for `/tmp`, `/var/tmp`, `/var/cache`, and `XDG_CACHE_HOME`, declarative `/etc/cruor-world` (`cruor-pkg autoremove` / `apply` / `world`), `cruor-clean`, `cruor-update`, `cruor-check`.
+- **Desktop:** [`cruor-wm v0.3.1`](https://github.com/munumaJlu3m/cruor-wm) (`cruorwm` + `cruorbar`, 5 dark themes, configurable `~/.config/cruor-wm/cruorwm.conf`), `ly` display manager, `PipeWire` + `WirePlumber` (desktop session only, zero TTY overhead), `seatd`, `bluez`, `iwd` + `dhcpcd`, `mako`, `swaylock`, `grim`/`slurp`/`wl-clipboard`/`brightnessctl`, `xdg-desktop-portal-wlr`, `XWayland`.
+- **Graphics & Gaming:** `Mesa 26.3.2` (`64+32-bit`, Intel Iris/Crocus/ANV/Hasvk, AMD RadeonSI/RADV, Nouveau, Zink, VirtIO, LLVMpipe via split `llvm-libs 21.1.8`), optional `nvidia-open 620.85.02` + `nvidia-utils` (`64+32-bit`) + `linux-firmware-nvidia` with on-demand boot blacklist (`--nvidia-ondemand`, `gpu-on` / `gpu-off`).
+- **Repository & Third-Party Software:** Single ~535 MiB hybrid UEFI/BIOS Live ISO (`out/cruor-x86_64.iso`). Optional sessions and apps (`labwc`, `sway`, `dwl`, `i3`, `xorg-server`, `firefox`, `ungoogled-chromium`, `steam`, GPU drivers, firmware) live in [`repo-glibc-x86_64`](https://github.com/munumaJlu3m/CruorLinux/releases/tag/repo-glibc-x86_64). Flatpak (`flathub`) and experimental `cruor-aur` (`bubblewrap` Arch/AUR container) are included.
 
-### Previews
+## Screenshots
 
-| `cruorwm` (`forest-abyss`) | Launcher (`midnight-slate` + `fuzzel`) | Bare TTY (`256M` VM, `47 MiB` used) |
-|---|---|---|
-| ![forest-abyss](docs/screens/desktop-forest.png) | ![midnight-slate](docs/screens/desktop-midnight.png) | ![tty-minimal](docs/screens/tty-minimal.png) |
+| `cruorwm` (`midnight-slate` + `fuzzel`) | Installer (`cruor-install`) | Login (`ly`) | Bare TTY (`47 MiB` RAM) |
+|---|---|---|---|
+| ![midnight-slate](docs/screens/desktop-midnight.png) | ![cruor-install](docs/screens/cruor-install-tui.png) | ![ly-login](docs/screens/ly-login.png) | ![tty-minimal](docs/screens/tty-minimal.png) |
 
-More themes (`amber-ember`, `plum-obsidian`), `labwc`, and `ly` screenshots: [screens.md](screens.md).
+Full gallery: [screens.md](screens.md).
 
-### Quick Start
+## Install
 
-Boot in QEMU:
+Download `cruor-x86_64.iso` from the [v0.1.0 release](https://github.com/munumaJlu3m/CruorLinux/releases/tag/v0.1.0), write it to a USB drive with `dd` or Rufus (DD mode), boot it, and run:
+
 ```sh
-./cruor qemu            # minimal console image
-./cruor qemu --desktop  # desktop image (cruorwm + labwc)
+cruor-install
 ```
 
-Install onto a real PC drive (partitions GPT: `256M FAT32 EFI` + `Btrfs` filling 100% of the disk):
+Unattended example (dual-boot safe on an existing partition):
+
 ```sh
-cruor-install --disk /dev/nvme0n1
+cruor-install --part /dev/nvme0n1p3 --de both --gpu amd --theme crimson-noir --hostname cruor --user alice --yes
 ```
 
-Install / update packages inside CruorLinux:
+NVIDIA on-demand (blacklisted at boot, toggle with `gpu-on` / `gpu-off`):
+
 ```sh
-cruor-pkg install ungoogled-chromium steam
-cruor-pkg upgrade              # update system packages from GitHub Releases
-cruor-pkg sync-upstream        # repack latest ungoogled-chromium / steam locally
-flatpak install flathub <app>  # third-party desktop software
+cruor-install --disk /dev/nvme0n1 --de cruorwm --gpu nvidia --nvidia-ondemand
 ```
 
-Default logins: `cruor` / `cruor` (desktop user), `root` with empty password (change via `passwd` on real hardware).
+Note: `cruor-install` supports native repo sessions (`cruorwm`, `labwc`, `both`, `console`, `sway`, `dwl`, `i3`). Other WM/DE entries under `other` use `cruor-aur session-install` (experimental `bubblewrap` Arch container).
 
-### Docs
+## Package Management & Maintenance
 
-- [screens.md](screens.md) — full screenshot gallery
-- [ARCHITECTURE.md](ARCHITECTURE.md) — technical architecture & recipe format
+```sh
+doas cruor-pkg install firefox steam
+doas cruor-pkg autoremove --dry-run
+doas cruor-update
+doas cruor-clean
+doas cruor-snap save-prev
+doas cruor-snap rollback prev
+doas cruor-check
+```
+
+For 32-bit NVIDIA Vulkan/OpenGL with Steam:
+
+```sh
+doas cruor-pkg install steam nvidia-utils-32bit mesa-32bit
+```
+
+## Build & QEMU
+
+```sh
+./cruor doctor
+./cruor mkiso
+./cruor qemu --desktop
+```
+
+## Docs
+
+- [screens.md](screens.md) — screenshot gallery
+- [ARCHITECTURE.md](ARCHITECTURE.md) — architecture and recipe format
 - [ROADMAP.md](ROADMAP.md) — development stages
-
----
-
-<a id="русский"></a>
-
-## Русский
-
-Минималистичный дистрибутив Linux (x86_64), собранный с нуля. Главная идея — минимум фоновых процессов и низкий расход памяти в консоли и на рабочем столе, но без потери поддержки игр, 32-битного софта и видеокарт NVIDIA.
-
-![Рабочий стол CruorLinux](docs/screens/desktop-crimson.png)
-
-### Из чего состоит система
-
-- **Основа:** `glibc` + 32-битный `multilib` (`/usr/lib32`), ядро `Linux 6.18.70` (загрузка сразу в Btrfs без `initramfs`), загрузчик `Limine`, инициализация `runit` (без `systemd`), `eudev`, `zram` на `zstd`.
-- **Графика (сразу два окружения на выбор в `ly`):**
-  - [`cruor-wm`](https://github.com/munumaJlu3m/cruor-wm) — свой лёгкий тайловый WM на Wayland с нижней панелью, `fastfetch`, 5 тёмными темами и настраиваемыми клавишами в `~/.config/cruor-wm/cruorwm.conf`.
-  - `labwc` — классический WM с плавающими окнами и заголовками.
-- **Звук и игры:** `PipeWire` + `WirePlumber` (запускаются только в графике, в голой консоли не висят), `seatd`, `XWayland`, открытые модули ядра `NVIDIA Open 620.85.02` + `nvidia-utils` (`64+32-bit`), `Steam`, `ungoogled-chromium` и `Flatpak`.
-
-### Скриншоты
-
-| Тема `forest-abyss` | Поиск `fuzzel` (`midnight-slate`) | Голая консоль (`47 МБ` ОЗУ) |
-|---|---|---|
-| ![forest-abyss](docs/screens/desktop-forest.png) | ![midnight-slate](docs/screens/desktop-midnight.png) | ![tty-minimal](docs/screens/tty-minimal.png) |
-
-Остальные темы, `labwc` и экран входа `ly` — в [screens.md](screens.md).
-
-### Установка и использование
-
-Запуск в QEMU для проверки:
-```sh
-./cruor qemu            # минимальная консоль
-./cruor qemu --desktop  # рабочий стол
-```
-
-Установка на реальный SSD/NVMe диск (скрипт сам размечает GPT: `256 МБ EFI` + `Btrfs` на весь диск и ставит `Limine`):
-```sh
-cruor-install --disk /dev/nvme0n1
-```
-*(Если просто записал `.img` напрямую на диск, расширить раздел на весь объём можно командой `cruor-install --expand-current`.)*
-
-Пакеты и обновления:
-- Пакеты качаются напрямую из [GitHub Releases (`repo-glibc-x86_64`)](https://github.com/munumaJlu3m/CruorLinux/releases/tag/repo-glibc-x86_64):
-  ```sh
-  cruor-pkg install ungoogled-chromium steam
-  cruor-pkg upgrade
-  ```
-- Браузер и `steam` можно обновлять напрямую с серверов разработчиков прямо на своём ПК без ожидания заливки на GitHub:
-  ```sh
-  cruor-pkg sync-upstream
-  ```
-- Любые обычные программы — через `flatpak install flathub <пакет>`.
-
-Логины по умолчанию: пользователь `cruor` (пароль `cruor`), `root` (без пароля — на реальном ПК сразу поставь через `passwd`).

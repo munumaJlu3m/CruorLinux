@@ -29,6 +29,8 @@ fi
 PACKAGES=(
     filesystem
     iana-etc
+    tzdata
+    wireless-regdb
     linux-headers
     "${LIBC_PKGS[@]}"
     gcc-libs
@@ -60,6 +62,11 @@ PACKAGES=(
     btrfs-progs
     dosfstools
     shadow
+    libxcrypt
+    opendoas
+    popt
+    efivar
+    efibootmgr
     runit
     dhcpcd
     iproute2
@@ -69,7 +76,19 @@ PACKAGES=(
     python
     cruor-pkg
     limine
+    intel-ucode
+    amd-ucode
+    linux-firmware-net
     linux
+)
+
+STAGE2_EXTRA_REPO=(
+    xorriso
+    busybox
+    linux-firmware-amdgpu
+    linux-firmware-intel
+    linux-firmware-nvidia
+    linux-firmware
 )
 
 for pkg in "${PACKAGES[@]}"; do
@@ -81,13 +100,31 @@ for pkg in "${PACKAGES[@]}"; do
     "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg build --no-32bit "$pkg"
     # Нативные базовые библиотеки делаем доступными для последующих рецептов в этом же chroot
     case "$pkg" in
-        musl|argp-standalone|musl-fts|musl-obstack|elfutils|eudev|kmod|openssl|zlib-ng|bzip2|zstd|xz|libxcrypt|libcap|util-linux|ncurses|readline|expat|libffi)
+        musl|argp-standalone|musl-fts|musl-obstack|elfutils|eudev|kmod|openssl|zlib-ng|bzip2|zstd|xz|libxcrypt|libcap|util-linux|ncurses|readline|expat|libffi|popt|efivar)
             pkg_file="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["packages"][sys.argv[2]]["filename"])' "$CRUOR_REPO_DIR/INDEX.json" "$pkg")"
             "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg install --root / --nodeps --force \
                 "$CRUOR_REPO_DIR/$pkg_file" >/dev/null
             ldconfig || true
             ;;
     esac
+    touch "$STAMPS/${pkg}.done"
+done
+
+for pkg in "${STAGE2_EXTRA_REPO[@]}"; do
+    if [ "$CRUOR_LIBC" != "glibc" ]; then
+        continue
+    fi
+    if [ -f "$STAMPS/${pkg}.done" ]; then
+        echo "[stage2] Skipping repo package: $pkg"
+        continue
+    fi
+    echo "[stage2] >>> Building repo/ISO package: $pkg"
+    "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg build --no-32bit "$pkg"
+    if [ "$pkg" = "xorriso" ] || [ "$pkg" = "busybox" ]; then
+        pkg_file="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["packages"][sys.argv[2]]["filename"])' "$CRUOR_REPO_DIR/INDEX.json" "$pkg")"
+        "$CRUOR_ROOT/cruor" --libc "$CRUOR_LIBC" --arch "$CRUOR_ARCH" pkg install --root / --nodeps --force \
+            "$CRUOR_REPO_DIR/$pkg_file" >/dev/null
+    fi
     touch "$STAMPS/${pkg}.done"
 done
 

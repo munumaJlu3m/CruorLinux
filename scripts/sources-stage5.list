@@ -17,3 +17,5 @@ nvidia-open|620.85.02|open-gpu-kernel-modules-620.85.02.tar.gz|https://github.co
 nvidia-utils|620.85.02|NVIDIA-Linux-x86_64-620.85.02.run|https://us.download.nvidia.com/XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run
 ungoogled-chromium|159.0.8154.112|ungoogled-chromium-159.0.8154.112-1-x86_64.tar.xz|https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/159.0.8154.112-1/ungoogled-chromium-159.0.8154.112-1-x86_64_linux.tar.xz
 steam|1.0.0.87|steam_latest.deb|https://repo.steampowered.com/steam/archive/stable/steam_latest.deb
+gtk3|3.24.43|gtk+-3.24.43.tar.xz|https://download.gnome.org/sources/gtk+/3.24/gtk+-3.24.43.tar.xz
+firefox|162.0.2|firefox-162.0.2.tar.xz|https://download-installer.cdn.mozilla.net/pub/firefox/releases/162.0.2/linux-x86_64/en-US/firefox-162.0.2.tar.xz

@@ -36,3 +36,13 @@ ell|0.83|ell-0.83.tar.xz|https://cdn.kernel.org/pub/linux/libs/ell/ell-0.83.tar.
 iwd|3.12|iwd-3.12.tar.xz|https://cdn.kernel.org/pub/linux/network/wireless/iwd-3.12.tar.xz
 bzip2|1.0.8|bzip2-1.0.8.tar.gz|https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
 dosfstools|4.2|dosfstools-4.2.tar.gz|https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz
+opendoas|6.8.2|opendoas-6.8.2.tar.gz|https://github.com/Duncaen/OpenDoas/archive/refs/tags/v6.8.2.tar.gz
+popt|1.19|popt-1.19.tar.gz|https://ftp.osuosl.org/pub/rpm/popt/releases/popt-1.x/popt-1.19.tar.gz
+efivar|39|efivar-39.tar.gz|https://github.com/rhboot/efivar/archive/refs/tags/39.tar.gz
+efibootmgr|18|efibootmgr-18.tar.bz2|https://github.com/rhboot/efibootmgr/releases/download/18/efibootmgr-18.tar.bz2
+xorriso|1.5.6.pl02|xorriso-1.5.6.pl02.tar.gz|https://ftp.gnu.org/gnu/xorriso/xorriso-1.5.6.pl02.tar.gz
+busybox|1.37.0|busybox-1.37.0.tar.bz2|https://busybox.net/downloads/busybox-1.37.0.tar.bz2
+linux-firmware|20261124|linux-firmware-20261124.tar.xz|https://cdn.kernel.org/pub/linux/kernel/firmware/linux-firmware-20261124.tar.xz
+tzdata|2026f|tzdata2026f.tar.gz|https://data.iana.org/time-zones/releases/tzdata2026f.tar.gz
+wireless-regdb|2026.09.03|wireless-regdb-2026.09.03.tar.xz|https://mirrors.edge.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.09.03.tar.xz
+intel-ucode|20251111|intel-microcode-20251111.tar.gz|https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files/archive/refs/tags/microcode-20251111.tar.gz

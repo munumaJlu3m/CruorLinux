@@ -1,7 +1,7 @@
 pkgname="cruor-wm"
-pkgver="0.2.0"
+pkgver="0.3.1"
 pkgrel="1"
-pkgdesc="CruorLinux minimalist Wayland compositor (cruorwm), bottom bar (cruorbar), configurable keybinds, and dark themes"
+pkgdesc="CruorLinux minimalist Wayland compositor (cruorwm), configurable bar (cruorbar), keybinds, and dark themes"
 pkgtype="source"
 arch="x86_64"
 libc_support="glibc musl"
@@ -11,7 +11,7 @@ depends_musl="musl wlroots wayland cairo pango pixman libxkbcommon xorg-xwayland
 makedepends="meson ninja pkgconf wayland-protocols"
 
 source="cruor-wm-${pkgver}.tar.gz::https://github.com/munumaJlu3m/cruor-wm/archive/refs/tags/v${pkgver}.tar.gz"
-sha256="d537dbe3b8d038646183c28631f3d55b120d0fc974a51e44756e92372787c9dd"
+sha256="560713929f4d03b2119d4417d60905d3a33eb71589315c8e02e8d9ee7ffdb091"
 
 build() {
     rm -rf build

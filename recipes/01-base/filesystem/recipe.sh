@@ -1,6 +1,6 @@
 pkgname="filesystem"
 pkgver="0.1"
-pkgrel="1"
+pkgrel="2"
 pkgdesc="CruorLinux base FHS directory layout, usrmerge symlinks, and core /etc files"
 pkgtype="repack"
 arch="x86_64"
@@ -23,6 +23,7 @@ package() {
     ln -sfn usr/lib "$PKGDIR/lib"
     ln -sfn usr/lib "$PKGDIR/lib64"
     ln -sfn lib "$PKGDIR/usr/lib64"
+    ln -sfn ../run "$PKGDIR/var/run"
 
     if [ "$CRUOR_LIBC" = "glibc" ]; then
         install -d "$PKGDIR/usr/lib32"

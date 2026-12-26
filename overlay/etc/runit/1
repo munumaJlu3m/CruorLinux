@@ -1,6 +1,4 @@
 #!/bin/sh
-# CruorLinux runit Stage 1: ранняя инициализация системы без initramfs
-
 PATH=/usr/bin:/usr/sbin
 export PATH
 
@@ -8,36 +6,38 @@ echo ">>> CruorLinux: Stage 1 boot..."
 
 mountpoint -q /proc || mount -t proc proc /proc -o nosuid,noexec,nodev
 mountpoint -q /sys  || mount -t sysfs sysfs /sys -o nosuid,noexec,nodev
+if [ -d /sys/firmware/efi/efivars ]; then
+    mountpoint -q /sys/firmware/efi/efivars || mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null || true
+fi
 mountpoint -q /dev  || mount -t devtmpfs devtmpfs /dev -o mode=0755,nosuid
 
-mkdir -p /dev/pts /dev/shm /run /run/user /tmp
+mkdir -p /dev/pts /dev/shm /run /tmp
 mountpoint -q /dev/pts || mount -t devpts devpts /dev/pts -o mode=0620,gid=5,nosuid,noexec
 mountpoint -q /dev/shm || mount -t tmpfs shm /dev/shm -o mode=1777,nosuid,nodev
 mountpoint -q /run     || mount -t tmpfs run /run -o mode=0755,nosuid,nodev
-mountpoint -q /tmp     || mount -t tmpfs tmp /tmp -o mode=1777,nosuid,nodev
+mkdir -p /run/user
+[ -L /var/run ] || ln -sfn ../run /var/run
 
-# Перемонтируем корень rw и поднимаем точки монтирования из /etc/fstab (включая Btrfs @home/@snapshots)
-mount -o remount,rw /
+if ! grep -q ' / overlay ' /proc/mounts 2>/dev/null; then
+    mount -o remount,rw /
+fi
 mount -a -t noproc,nosysfs,nodevtmpfs
+mountpoint -q /tmp     || mount -t tmpfs tmpfs /tmp -o mode=1777,nosuid,nodev
 
-# Обновляем ld.so.cache при первом старте, если ещё не создан
 if [ ! -s /etc/ld.so.cache ] && command -v ldconfig >/dev/null 2>&1; then
     ldconfig || true
 fi
 
-# Имя хоста
 if [ -r /etc/hostname ]; then
     hostname "$(cat /etc/hostname)"
 else
     hostname cruor
 fi
 
-# Loopback интерфейс
 if command -v ip >/dev/null 2>&1; then
     ip link set lo up || true
 fi
 
-# Активируем zram (zstd) без дискового swap
 if [ -d /sys/block/zram0 ]; then
     mem_kb="$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
     zram_bytes=$(( mem_kb * 1024 / 2 ))
@@ -46,12 +46,10 @@ if [ -d /sys/block/zram0 ]; then
     mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 || true
 fi
 
-# Параметры ядра sysctl
 if command -v sysctl >/dev/null 2>&1; then
     sysctl --system >/dev/null 2>&1 || true
 fi
 
-# Инициализация устройств eudev
 if command -v udevd >/dev/null 2>&1; then
     udevd --daemon
     udevadm trigger --action=add --type=subsystems
@@ -59,13 +57,28 @@ if command -v udevd >/dev/null 2>&1; then
     udevadm settle --timeout=10
 fi
 
-# Автозагрузка модулей ядра
+_is_blacklisted() {
+    local target norm f kw m mnorm
+    target="$1"
+    norm="$(printf '%s' "$target" | tr '-' '_')"
+    for f in /etc/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf; do
+        [ -r "$f" ] || continue
+        while read -r kw m _; do
+            [ "$kw" = "blacklist" ] || continue
+            mnorm="$(printf '%s' "$m" | tr '-' '_')"
+            [ "$mnorm" = "$norm" ] && return 0
+        done < "$f"
+    done
+    return 1
+}
+
 if [ -d /etc/modules-load.d ] && command -v modprobe >/dev/null 2>&1; then
     for modfile in /etc/modules-load.d/*.conf; do
         [ -r "$modfile" ] || continue
         while read -r mod; do
             case "$mod" in ""|\#*) continue ;; esac
-            modprobe "$mod" 2>/dev/null || true
+            _is_blacklisted "$mod" && continue
+            modprobe -b "$mod" 2>/dev/null || true
         done < "$modfile"
     done
 fi
@@ -75,19 +88,16 @@ touch /run/utmp
 chmod 0664 /run/utmp
 rm -f /etc/runit/stopit /etc/runit/reboot
 
-# Кэш шрифтов (если установлен fontconfig и ещё не собран)
 if [ ! -d /var/cache/fontconfig ] && command -v fc-cache >/dev/null 2>&1; then
     fc-cache -f >/dev/null 2>&1 || true
 fi
 
-# Восстанавливаем владельца домашней директории пользователя cruor при первом старте
 if [ -d /home/cruor ] && id -u cruor >/dev/null 2>&1; then
     if [ "$(stat -c '%u' /home/cruor)" != "$(id -u cruor)" ]; then
         chown -R cruor:cruor /home/cruor
     fi
 fi
 
-# Скрываем шумные info/notice-сообщения ядра поверх tty1/ly (полный лог доступен в dmesg)
 if command -v dmesg >/dev/null 2>&1; then
     dmesg -n 3 || true
 fi

@@ -1,229 +1,1127 @@
-#!/bin/bash
-set -euo pipefail
+#!/usr/bin/python3
+from __future__ import annotations
 
-# CruorLinux real-PC disk partitioner & installer
-# Partitions target GPT disk (256 MiB FAT32 EFI + Btrfs @/@home/@snapshots filling 100% of disk)
-# or expands the current root partition after flashing a raw .img directly to SSD/NVMe.
+import argparse
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
 
-usage() {
-    cat <<'EOF'
-Usage:
-  cruor-install [--disk /dev/nvme0n1] [--hostname cruor] [--yes]
-  cruor-install --expand-current
-
-Options:
-  --disk DEV        Target disk device to erase and install CruorLinux onto
-  --hostname NAME   System hostname (default: keep current)
-  --yes             Skip confirmation prompt
-  --expand-current  Grow root Btrfs partition of currently booted disk to 100% of drive
-EOF
+THEMES: dict[str, tuple[str, str, str]] = {
+    "crimson-noir": ("#a83244", "#8b2232", "#e6d5d8"),
+    "forest-abyss": ("#6d9478", "#4f775b", "#cfe0d3"),
+    "midnight-slate": ("#6e90b8", "#4d6c91", "#d3dde8"),
+    "amber-ember": ("#b37840", "#8f5c2e", "#e5d8c8"),
+    "plum-obsidian": ("#8b68b5", "#694b8f", "#dcd4e8"),
 }
 
-DISK=""
-NEW_HOSTNAME=""
-AUTO_YES="no"
-EXPAND_CUR="no"
+THEME_ORDER = list(THEMES.keys())
+EFI_PARTTYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+NATIVE_REPO_DES = ("sway", "dwl", "i3")
+AUR_DES = ("hyprland", "niri", "river", "wayfire", "openbox", "icewm", "awesome", "bspwm", "qtile", "xfce", "kde", "gnome", "lxqt")
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --disk) DISK="${2:-}"; shift 2 ;;
-        --hostname) NEW_HOSTNAME="${2:-}"; shift 2 ;;
-        --yes) AUTO_YES="yes"; shift ;;
-        --expand-current) EXPAND_CUR="yes"; shift ;;
-        -h|--help) usage; exit 0 ;;
-        *) echo "Unknown option: $1" >&2; exit 2 ;;
-    esac
-done
-
-if [ "$(id -u)" -ne 0 ]; then
-    echo "ERROR: cruor-install must run as root." >&2
-    exit 1
-fi
-
-part_dev() {
-    case "$1" in
-        *[0-9]) echo "${1}p${2}" ;;
-        *)      echo "${1}${2}" ;;
-    esac
+STRINGS = {
+    "title": "CRUOR INSTALL",
+    "step_theme": "Theme",
+    "step_hw": "Hardware",
+    "step_de": "Desktop",
+    "de_opts": [
+        ("cruorwm", "cruorwm"),
+        ("labwc", "labwc"),
+        ("both", "both"),
+        ("console", "console"),
+        ("other", "other"),
+    ],
+    "step_other_de": "Other WM / DE",
+    "other_de_opts": [
+        ("sway", "sway"),
+        ("dwl", "dwl"),
+        ("i3", "i3"),
+        ("hyprland", "hyprland"),
+        ("niri", "niri"),
+        ("river", "river"),
+        ("wayfire", "wayfire"),
+        ("openbox", "openbox"),
+        ("icewm", "icewm"),
+        ("awesome", "awesome"),
+        ("bspwm", "bspwm"),
+        ("qtile", "qtile"),
+        ("xfce", "xfce"),
+        ("kde", "kde"),
+        ("gnome", "gnome"),
+        ("lxqt", "lxqt"),
+    ],
+    "step_gpu": "GPU",
+    "gpu_opts": [
+        ("nvidia", "NVIDIA"),
+        ("amd", "AMD"),
+        ("intel", "Intel"),
+        ("none", "None / VM"),
+    ],
+    "step_disk": "Disk",
+    "disk_modes": [
+        ("disk", "Erase disk (auto EFI + Btrfs)"),
+        ("part", "Existing partitions (auto EFI, dual-boot safe)"),
+    ],
+    "choose_disk": "Target disk:",
+    "choose_part": "Root / partition (Btrfs):",
+    "choose_home": "Separate /home partition? [Enter = @home on /]:",
+    "format_home_q": "Format /home as Btrfs? [y/N]:",
+    "auto_efi": "EFI partition:",
+    "no_efi": "EFI partition (blank for Legacy BIOS):",
+    "step_sys": "System",
+    "hostname_p": "Hostname",
+    "tz_p": "Timezone",
+    "keymap_opts": [
+        ("us", "us"),
+        ("custom", "custom"),
+    ],
+    "step_user": "User",
+    "user_p": "Username",
+    "user_pw_p": "User password (Enter = 'cruor')",
+    "root_pw_p": "Root password (Enter = 'root')",
+    "summary": "Summary",
+    "nv_ondemand_q": "NVIDIA on-demand (blacklist at boot, use gpu-on/gpu-off)? [y/N]:",
+    "confirm": "Write to disk and install? [y/N]:",
+    "aborted": "Aborted.",
+    "done": "Done. Run: reboot",
 }
 
-booted_root_disk() {
-    local root_src base
-    root_src="$(awk '$2 == "/" {print $1; exit}' /proc/mounts || true)"
-    [ -n "$root_src" ] || return 0
-    base="$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -n1 || true)"
-    [ -n "$base" ] && echo "/dev/$base"
-}
 
-if [ "$EXPAND_CUR" = "yes" ]; then
-    CUR_DISK="$(booted_root_disk)"
-    if [ -z "$CUR_DISK" ] || [ ! -b "$CUR_DISK" ]; then
-        echo "ERROR: cannot detect booted disk device." >&2
-        exit 1
-    fi
-    PART2="$(part_dev "$CUR_DISK" 2)"
-    echo "[cruor-install] Expanding partition $PART2 on $CUR_DISK to fill 100% of disk..."
-    # Relocate backup GPT header + expand partition 2 cleanly
-    printf 'fix\n' >/dev/null
-    echo ',+' | sfdisk --force --no-reread -N 2 "$CUR_DISK" || true
-    partx -u "$CUR_DISK" 2>/dev/null || true
-    resizepart "$CUR_DISK" 2 2>/dev/null || true
-    btrfs filesystem resize max /
-    echo "[cruor-install] Expanded root filesystem:"
-    df -h /
-    exit 0
-fi
+@dataclass
+class InstallPlan:
+    theme: str = "crimson-noir"
+    de: str = "cruorwm"
+    other_de: str = ""
+    gpu: str = "none"
+    nvidia_ondemand: bool = False
+    repo: str = ""
+    mode: str = "disk"
+    disk: str = ""
+    root_part: str = ""
+    home_part: str = ""
+    format_home: bool = False
+    esp_part: str = ""
+    hostname: str = "cruor"
+    timezone: str = "UTC"
+    keymap: str = "us"
+    username: str = "cruor"
+    user_pw: str = "cruor"
+    root_pw: str = "root"
+    yes: bool = False
 
-for tool in lsblk wipefs sfdisk mkfs.fat mkfs.btrfs btrfs tar; do
-    if ! command -v "$tool" >/dev/null 2>&1; then
-        echo "ERROR: required tool not found: $tool" >&2
-        exit 1
-    fi
-done
 
-CUR_DISK="$(booted_root_disk)"
+def _rgb(hex_color: str, bg: bool = False) -> str:
+    h = hex_color.lstrip("#")
+    if len(h) != 6:
+        return ""
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return f"\033[{48 if bg else 38};2;{r};{g};{b}m"
 
-if [ -z "$DISK" ]; then
-    echo "Available disks:"
-    lsblk -dn -e 7,11 -o NAME,SIZE,MODEL,TRAN | awk '{print "  /dev/" $0}'
-    printf '\nTarget disk (e.g. /dev/nvme0n1 or /dev/sda): '
-    read -r DISK
-fi
 
-if [ -z "$DISK" ] || [ ! -b "$DISK" ]; then
-    echo "ERROR: not a block device: ${DISK:-<empty>}" >&2
-    exit 1
-fi
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
 
-if [ -n "$CUR_DISK" ] && [ "$(readlink -f "$DISK")" = "$(readlink -f "$CUR_DISK")" ]; then
-    echo "ERROR: refusing to overwrite the currently booted disk ($CUR_DISK)." >&2
-    echo "If you flashed the .img directly onto this drive, run: cruor-install --expand-current" >&2
-    exit 1
-fi
 
-if [ "$AUTO_YES" != "yes" ]; then
-    printf '\nWARNING: ALL DATA ON %s WILL BE ERASED!\n' "$DISK"
-    lsblk -o NAME,SIZE,FSTYPE,LABEL,MODEL "$DISK"
-    printf 'Type YES to continue: '
-    read -r ans
-    if [ "$ans" != "YES" ]; then
-        echo "Aborted."
-        exit 1
-    fi
-fi
+def _theme_ansi(theme_name: str) -> tuple[str, str, str]:
+    acc, brd, fg = THEMES.get(theme_name, THEMES["crimson-noir"])
+    return _rgb(acc), _rgb(brd), _rgb(fg)
 
-# Unmount any auto-mounted partitions on target disk
-for mp in $(lsblk -ln -o MOUNTPOINT "$DISK" | awk 'NF && $1 != "[SWAP]"'); do
-    umount -R "$mp" 2>/dev/null || true
-done
 
-EFI_UUID="$(cat /proc/sys/kernel/random/uuid)"
-ROOT_UUID="$(cat /proc/sys/kernel/random/uuid)"
+def _header(title: str, theme_name: str) -> None:
+    acc, brd, _ = _theme_ansi(theme_name)
+    w = 56
+    print(f"\n{brd}┌{'─' * w}┐{RESET}")
+    print(f"{brd}│{RESET} {BOLD}{acc}{title.center(w - 2)}{RESET} {brd}│{RESET}")
+    print(f"{brd}└{'─' * w}┘{RESET}")
 
-echo "[cruor-install] Partitioning $DISK (GPT: 256M EFI + 100% Btrfs)..."
-wipefs -af "$DISK" >/dev/null
-sfdisk --wipe always "$DISK" <<EOF >/dev/null
-label: gpt
-unit: sectors
 
-size=256M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="CRUOR_EFI", uuid=${EFI_UUID}
-type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="CRUOR_ROOT", uuid=${ROOT_UUID}
-EOF
+def _section(title: str, theme_name: str) -> None:
+    acc, brd, fg = _theme_ansi(theme_name)
+    print(f"\n{brd}▌{RESET} {BOLD}{fg}{title}{RESET}")
+    print(f"{acc}{'─' * 58}{RESET}")
 
-udevadm settle --timeout=5 2>/dev/null || sleep 1
-partx -u "$DISK" 2>/dev/null || true
-sleep 1
 
-ESP_PART="$(part_dev "$DISK" 1)"
-ROOT_PART="$(part_dev "$DISK" 2)"
-if [ ! -b "$ESP_PART" ] || [ ! -b "$ROOT_PART" ]; then
-    echo "ERROR: expected partitions not found: $ESP_PART / $ROOT_PART" >&2
-    exit 1
-fi
+def run(cmd: list[str], *, check: bool = True, input_text: str | None = None, capture: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        input=input_text,
+        text=True,
+        capture_output=capture,
+        check=check,
+    )
 
-echo "[cruor-install] Formatting $ESP_PART (FAT32) and $ROOT_PART (Btrfs)..."
-mkfs.fat -F 32 -n CRUOR_EFI "$ESP_PART" >/dev/null
-mkfs.btrfs -f -L CRUOR_ROOT "$ROOT_PART" >/dev/null
 
-WORK="$(mktemp -d /tmp/cruor-install-XXXXXX)"
-cleanup() {
-    set +e
-    umount -R "$WORK/target" 2>/dev/null || true
-    umount "$WORK/src_root" 2>/dev/null || true
-    umount "$WORK/raw" 2>/dev/null || true
-    rm -rf "$WORK"
-}
-trap cleanup EXIT
+def part_dev(disk: str, num: int) -> str:
+    return f"{disk}p{num}" if disk[-1].isdigit() else f"{disk}{num}"
 
-mkdir -p "$WORK/raw" "$WORK/src_root" "$WORK/target"
-mount "$ROOT_PART" "$WORK/raw"
-btrfs subvolume create "$WORK/raw/@" >/dev/null
-btrfs subvolume create "$WORK/raw/@home" >/dev/null
-btrfs subvolume create "$WORK/raw/@snapshots" >/dev/null
-umount "$WORK/raw"
 
-mount -o subvol=@,compress=zstd:1 "$ROOT_PART" "$WORK/target"
-mkdir -p "$WORK/target"/{boot,home,.snapshots,dev,proc,sys,run,tmp,mnt}
-chmod 1777 "$WORK/target/tmp"
-mount -o subvol=@home,compress=zstd:1 "$ROOT_PART" "$WORK/target/home"
-mount -o subvol=@snapshots,compress=zstd:1 "$ROOT_PART" "$WORK/target/.snapshots"
-mount "$ESP_PART" "$WORK/target/boot"
+def booted_root_disk() -> str:
+    disks: set[str] = set()
+    for target_mp in ("/", "/run/live/medium"):
+        res = run(["awk", f'$2 == "{target_mp}" {{print $1; exit}}', "/proc/mounts"], check=False, capture=True)
+        src = res.stdout.strip()
+        if not src or src == "overlay" or src.startswith("tmpfs"):
+            continue
+        if Path(src).exists():
+            pk = run(["lsblk", "-no", "PKNAME", src], check=False, capture=True).stdout.strip().splitlines()
+            if pk and pk[0]:
+                return f"/dev/{pk[0]}"
+            disks.add(src)
+    return next(iter(disks), "")
 
-echo "[cruor-install] Copying CruorLinux rootfs to $DISK..."
-mount --bind / "$WORK/src_root"
-tar --one-file-system -C "$WORK/src_root" \
-    --exclude='./tmp/*' \
-    --exclude='./var/tmp/*' \
-    --exclude='./run/*' \
-    -cpf - . | tar -xpf - -C "$WORK/target"
-umount "$WORK/src_root"
 
-if [ -d /home ]; then
-    tar --one-file-system -C /home -cpf - . | tar -xpf - -C "$WORK/target/home"
-fi
+def list_block_devices() -> tuple[list[dict], list[dict]]:
+    res = run(
+        ["lsblk", "-J", "-b", "-o", "PATH,NAME,PKNAME,TYPE,SIZE,FSTYPE,PARTTYPE,PARTUUID,LABEL,MODEL,TRAN,MOUNTPOINT"],
+        check=True,
+        capture=True,
+    )
+    data = json.loads(res.stdout or '{"blockdevices":[]}')
+    disks: list[dict] = []
+    parts: list[dict] = []
 
-echo "[cruor-install] Installing bootloader & fstab..."
-mkdir -p "$WORK/target/boot/EFI/BOOT"
-if [ -f /boot/vmlinuz-cruor ]; then
-    cp -a /boot/vmlinuz-cruor "$WORK/target/boot/"
-fi
-if [ -f /usr/share/limine/BOOTX64.EFI ]; then
-    cp -f /usr/share/limine/BOOTX64.EFI "$WORK/target/boot/EFI/BOOT/BOOTX64.EFI"
-elif [ -f /boot/EFI/BOOT/BOOTX64.EFI ]; then
-    cp -f /boot/EFI/BOOT/BOOTX64.EFI "$WORK/target/boot/EFI/BOOT/BOOTX64.EFI"
-fi
+    def walk(node: dict) -> None:
+        ntype = (node.get("type") or "").lower()
+        name = node.get("name") or ""
+        path = node.get("path") or f"/dev/{name}"
+        if ntype == "disk" and not name.startswith(("loop", "zram", "sr")):
+            disks.append(node)
+        elif ntype == "part" and not name.startswith(("loop", "zram")):
+            parts.append(node)
+        for ch in node.get("children") or []:
+            walk(ch)
 
-cat > "$WORK/target/boot/limine.conf" <<EOF
-timeout: 3
+    for item in data.get("blockdevices") or []:
+        walk(item)
+    return disks, parts
+
+
+def fmt_size(b: int | str | None) -> str:
+    try:
+        n = int(b or 0)
+    except (ValueError, TypeError):
+        return "?"
+    for unit in ("B", "K", "M", "G", "T"):
+        if n < 1024 or unit == "T":
+            return f"{n:.1f}{unit}" if unit != "B" else f"{n}B"
+        n /= 1024
+    return f"{n:.1f}T"
+
+
+def detect_gpu_summary() -> list[str]:
+    out = []
+    drm_root = Path("/sys/class/drm")
+    if drm_root.is_dir():
+        for card in sorted(drm_root.glob("card[0-9]")):
+            dev = card / "device"
+            vendor = (dev / "vendor").read_text().strip() if (dev / "vendor").is_file() else ""
+            vname = {"0x10de": "NVIDIA GPU", "0x1002": "AMD Radeon GPU", "0x8086": "Intel GPU", "0x1af4": "VirtIO GPU"}.get(vendor.lower(), f"GPU ({vendor or 'unknown'})")
+            drv = os.path.basename(os.readlink(dev / "driver")) if (dev / "driver").is_symlink() else "no driver"
+            out.append(f"{card.name}: {vname} [driver: {drv}]")
+    return out or ["No DRM GPU card exposed"]
+
+
+def find_efi_partition(target_part: str, parts: list[dict]) -> str:
+    t_pk = ""
+    for p in parts:
+        if p.get("path") == target_part:
+            t_pk = p.get("pkname") or ""
+            break
+    same_disk = [p for p in parts if (p.get("pkname") or "") == t_pk]
+    for pool in (same_disk, parts):
+        for p in pool:
+            pt = (p.get("parttype") or "").lower()
+            fs = (p.get("fstype") or "").lower()
+            if pt == EFI_PARTTYPE:
+                return p["path"]
+            if fs == "vfat" and int(p.get("size") or 0) <= 2 * 1024 * 1024 * 1024:
+                if "efi" in (p.get("label") or "").lower():
+                    return p["path"]
+    for pool in (same_disk, parts):
+        for p in pool:
+            if (p.get("fstype") or "").lower() == "vfat" and int(p.get("size") or 0) <= 2 * 1024 * 1024 * 1024:
+                return p["path"]
+    return ""
+
+
+def prompt_choice(prompt: str, options: list[tuple[str, str]], theme_name: str, default_idx: int = 0) -> str:
+    acc, brd, fg = _theme_ansi(theme_name)
+    for i, (_, label) in enumerate(options, 1):
+        mark = f"{acc}*{RESET}" if (i - 1) == default_idx else " "
+        print(f"  {mark} {BOLD}{brd}[{i}]{RESET} {fg}{label}{RESET}")
+    while True:
+        raw = input(f"\n{fg}{prompt} [{default_idx + 1}]: {RESET}").strip()
+        if not raw:
+            return options[default_idx][0]
+        if raw.isdigit() and 1 <= int(raw) <= len(options):
+            return options[int(raw) - 1][0]
+        print("Invalid selection.")
+
+
+def interactive_tui(plan: InstallPlan) -> InstallPlan:
+    t = STRINGS
+    print("\033[2J\033[H", end="")
+    _header(t["title"], plan.theme)
+
+    _section(t["step_theme"], plan.theme)
+    plan.theme = prompt_choice("Theme", [(k, k) for k in THEME_ORDER], plan.theme, 0)
+
+    print("\033[2J\033[H", end="")
+    _header(t["title"], plan.theme)
+
+    _section(t["step_hw"], plan.theme)
+    efi_state = "UEFI" if Path("/sys/firmware/efi").is_dir() else "Legacy BIOS"
+    acc, brd, fg = _theme_ansi(plan.theme)
+    print(f"  Boot     : {BOLD}{fg}{efi_state}{RESET}")
+    for line in detect_gpu_summary():
+        print(f"  GPU      : {fg}{line}{RESET}")
+
+    _section(t["step_de"], plan.theme)
+    plan.de = prompt_choice("Choice", t["de_opts"], plan.theme, 0)
+    if plan.de == "other":
+        _section(t["step_other_de"], plan.theme)
+        plan.other_de = prompt_choice("WM / DE", t["other_de_opts"], plan.theme, 0)
+
+    if plan.de == "console":
+        plan.gpu = "none"
+    else:
+        _section(t["step_gpu"], plan.theme)
+        det = " ".join(detect_gpu_summary()).lower()
+        def_gpu_idx = 3
+        if "nvidia" in det:
+            def_gpu_idx = 0
+        elif "amd" in det:
+            def_gpu_idx = 1
+        elif "intel" in det:
+            def_gpu_idx = 2
+        plan.gpu = prompt_choice("GPU", t["gpu_opts"], plan.theme, def_gpu_idx)
+        if plan.gpu == "nvidia":
+            ans_nv = input(f"{fg}{t['nv_ondemand_q']} {RESET}").strip().lower()
+            plan.nvidia_ondemand = ans_nv in ("y", "yes")
+
+    _section(t["step_disk"], plan.theme)
+    disks, parts = list_block_devices()
+    cur_disk = booted_root_disk()
+    avail_disks = [d for d in disks if d["path"] != cur_disk]
+    if not avail_disks:
+        print("ERROR: No target disks found.", file=sys.stderr)
+        sys.exit(1)
+
+    default_mode_idx = 0 if len(parts) == 0 else 0
+    plan.mode = prompt_choice("Mode", t["disk_modes"], plan.theme, default_mode_idx)
+    if plan.mode == "disk":
+        disk_opts = [
+            (d["path"], f"{d['path']}  ({fmt_size(d.get('size'))}, {d.get('model') or d.get('tran') or 'disk'})")
+            for d in avail_disks
+        ]
+        plan.disk = prompt_choice(t["choose_disk"], disk_opts, plan.theme, 0)
+    else:
+        non_efi = [
+            p for p in parts
+            if (p.get("parttype") or "").lower() != EFI_PARTTYPE and (p.get("pkname") or "") != cur_disk.removeprefix("/dev/")
+        ]
+        if not non_efi:
+            print("ERROR: No usable non-EFI partitions found.", file=sys.stderr)
+            sys.exit(1)
+        part_opts = [
+            (p["path"], f"{p['path']}  {fmt_size(p.get('size')):<7} {(p.get('fstype') or 'free'):<8} {p.get('label') or ''}")
+            for p in non_efi
+        ]
+        plan.root_part = prompt_choice(t["choose_part"], part_opts, plan.theme, 0)
+        rem_opts = [("", "None (use Btrfs @home subvolume on /)")] + [opt for opt in part_opts if opt[0] != plan.root_part]
+        plan.home_part = prompt_choice(t["choose_home"], rem_opts, plan.theme, 0)
+        if plan.home_part:
+            ans = input(f"{fg}{t['format_home_q']} {RESET}").strip().lower()
+            plan.format_home = ans in ("y", "yes")
+        plan.esp_part = find_efi_partition(plan.root_part, parts)
+        if plan.esp_part:
+            print(f"\n  {acc}✓{RESET} {t['auto_efi']} {BOLD}{plan.esp_part}{RESET}")
+        else:
+            plan.esp_part = input(f"{fg}{t['no_efi']} {RESET}").strip()
+
+    _section(t["step_sys"], plan.theme)
+    hn = input(f"{fg}{t['hostname_p']} [{plan.hostname}]: {RESET}").strip()
+    if hn:
+        plan.hostname = hn
+    tz = input(f"{fg}{t['tz_p']} [{plan.timezone}]: {RESET}").strip()
+    if tz:
+        plan.timezone = tz
+    km = prompt_choice("Keymap", t["keymap_opts"], plan.theme, 0)
+    if km == "custom":
+        plan.keymap = input(f"{fg}XKB (e.g. de, fr, gb): {RESET}").strip() or "us"
+    else:
+        plan.keymap = km
+
+    _section(t["step_user"], plan.theme)
+    un = input(f"{fg}{t['user_p']} [{plan.username}]: {RESET}").strip()
+    if un:
+        plan.username = un
+    upw = getpass.getpass(f"{fg}{t['user_pw_p']}: {RESET}")
+    if upw:
+        plan.user_pw = upw
+    rpw = getpass.getpass(f"{fg}{t['root_pw_p']}: {RESET}")
+    if rpw:
+        plan.root_pw = rpw
+
+    _section(t["summary"], plan.theme)
+    de_disp = f"{plan.de} ({plan.other_de})" if plan.de == "other" and plan.other_de else plan.de
+    print(f"  DE       : {de_disp}")
+    gpu_disp = f"{plan.gpu} (on-demand)" if (plan.gpu == "nvidia" and plan.nvidia_ondemand) else plan.gpu
+    print(f"  GPU      : {gpu_disp}")
+    print(f"  Theme    : {plan.theme}")
+    if plan.mode == "disk":
+        print(f"  Target   : {plan.disk}")
+    else:
+        print(f"  Root /   : {plan.root_part}")
+        print(f"  Home     : {plan.home_part or '@home'}")
+        print(f"  EFI      : {plan.esp_part or 'Legacy BIOS'}")
+    print(f"  User     : {plan.username}")
+    print(f"  Host/TZ  : {plan.hostname} / {plan.timezone} ({plan.keymap})")
+
+    ans = input(f"\n{BOLD}{t['confirm']} {RESET}").strip().lower()
+    if ans not in ("y", "yes"):
+        print(t["aborted"])
+        sys.exit(1)
+    return plan
+
+
+def sha512_hash(password: str) -> str:
+    res = run(["openssl", "passwd", "-6", "-stdin"], input_text=password + "\n", capture=True)
+    return res.stdout.strip()
+
+
+def apply_theme_to_tree(target: Path, user: str, theme: str) -> None:
+    cruor_theme_bin = target / "usr" / "bin" / "cruor-theme"
+    if not cruor_theme_bin.is_file():
+        cruor_theme_bin = Path("/usr/bin/cruor-theme")
+    theme_src = Path(f"/usr/share/cruor-wm/themes/{theme}.conf")
+    if not theme_src.is_file():
+        theme_src = target / "usr" / "share" / "cruor-wm" / "themes" / f"{theme}.conf"
+
+    if theme_src.is_file():
+        (target / "etc" / "cruor-wm").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(theme_src, target / "etc" / "cruor-wm" / "theme.conf")
+        (target / "etc" / "cruor-wm" / "current").write_text(f"{theme}\n", encoding="utf-8")
+
+    if cruor_theme_bin.is_file() and theme_src.is_file():
+        for home_rel in (Path("etc/skel"), Path("root"), Path(f"home/{user}")):
+            hdir = target / home_rel
+            hdir.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ, HOME=str(hdir), XDG_CONFIG_HOME=str(hdir / ".config"))
+            subprocess.run([str(cruor_theme_bin), theme], env=env, check=False, stdout=subprocess.DEVNULL)
+
+
+def _write_pending_script(target: Path, name: str, msg: str) -> None:
+    prof_d = target / "etc" / "profile.d"
+    prof_d.mkdir(parents=True, exist_ok=True)
+    (prof_d / name).write_text(
+        f"case $- in *i*) ;; *) return ;; esac\necho '{msg}'\n",
+        encoding="utf-8",
+    )
+
+
+def _restore_pkg_suid(target: Path) -> None:
+    db_dir = target / "var" / "db" / "cruor" / "installed"
+    if not db_dir.is_dir():
+        return
+    for files_txt in db_dir.glob("*/FILES"):
+        for line in files_txt.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = line.split(" ", 4)
+            if len(parts) < 3 or parts[1] != "f":
+                continue
+            mode = parts[2]
+            if len(mode) == 4 and mode[0] in ("2", "4", "6", "7"):
+                p = target / parts[0]
+                if p.is_file() and not p.is_symlink():
+                    try:
+                        os.chmod(p, int(mode, 8))
+                    except OSError:
+                        pass
+
+
+def configure_de(target: Path, plan: InstallPlan) -> None:
+    db_dir = target / "var" / "db" / "cruor" / "installed"
+    cruor_pkg = "/usr/bin/cruor-pkg"
+    if not db_dir.is_dir() or not Path(cruor_pkg).exists():
+        return
+
+    repo = _resolve_repo_url(target, plan.repo)
+    repo_args = ["--repo", repo] if repo else []
+
+    if plan.de == "console":
+        for pkg in (
+            "cruor-wm", "labwc", "cruor-desktop", "ly", "pam_rundir",
+            "wlroots", "xorg-xwayland", "foot", "fuzzel",
+            "pipewire", "wireplumber", "mako", "swaylock", "xdg-desktop-portal",
+            "xdg-desktop-portal-wlr", "flatpak", "cruor-aur",
+        ):
+            if (db_dir / pkg).is_dir():
+                run([cruor_pkg, "remove", "--root", str(target), "--force", pkg], check=False)
+        return
+
+    if plan.de == "cruorwm":
+        if (db_dir / "labwc").is_dir():
+            run([cruor_pkg, "remove", "--root", str(target), "--force", "labwc"], check=False)
+        return
+
+    if plan.de == "labwc":
+        res = run([cruor_pkg, "install", "--root", str(target), *repo_args, "labwc"], check=False)
+        if res.returncode == 0:
+            if (db_dir / "cruor-wm").is_dir():
+                run([cruor_pkg, "remove", "--root", str(target), "--force", "cruor-wm"], check=False)
+        else:
+            _write_pending_script(target, "cruor-de-pending.sh", "[CruorLinux] Run: doas cruor-pkg install labwc && doas cruor-pkg remove cruor-wm")
+        return
+
+    if plan.de == "both":
+        res = run([cruor_pkg, "install", "--root", str(target), *repo_args, "labwc"], check=False)
+        if res.returncode != 0:
+            _write_pending_script(target, "cruor-de-pending.sh", "[CruorLinux] Run: doas cruor-pkg install labwc")
+        return
+
+    if plan.de == "other" and plan.other_de:
+        choice = plan.other_de.lower()
+        if choice in NATIVE_REPO_DES:
+            res = run([cruor_pkg, "install", "--root", str(target), *repo_args, choice], check=False)
+            if res.returncode == 0:
+                if (db_dir / "cruor-wm").is_dir():
+                    run([cruor_pkg, "remove", "--root", str(target), "--force", "cruor-wm"], check=False)
+            else:
+                _write_pending_script(target, "cruor-de-pending.sh", f"[CruorLinux] Run: doas cruor-pkg install {choice} && doas cruor-pkg remove cruor-wm")
+        elif choice in AUR_DES:
+            aur_bin = "/usr/bin/cruor-aur"
+            ok = False
+            if Path(aur_bin).exists():
+                env = dict(
+                    os.environ,
+                    CRUOR_ARCH_ROOT=str(target / "var" / "lib" / "cruor-arch"),
+                    CRUOR_AUR_BIN_DIR=str(target / "usr" / "local" / "bin"),
+                    CRUOR_AUR_APP_DIR=str(target / "usr" / "local" / "share" / "applications"),
+                    CRUOR_AUR_WAYLAND_SESSIONS=str(target / "usr" / "share" / "wayland-sessions"),
+                    CRUOR_AUR_X11_SESSIONS=str(target / "usr" / "share" / "xsessions"),
+                )
+                r = subprocess.run([aur_bin, "session-install", choice], env=env, check=False)
+                if r.returncode == 0:
+                    ok = True
+            if ok:
+                if (db_dir / "cruor-wm").is_dir():
+                    run([cruor_pkg, "remove", "--root", str(target), "--force", "cruor-wm"], check=False)
+            else:
+                _write_pending_script(target, "cruor-de-pending.sh", f"[CruorLinux] Run: doas cruor-aur session-install {choice}")
+
+
+def configure_target_system(target: Path, plan: InstallPlan, esp_uuid: str, root_uuid: str, home_uuid: str, home_fstype: str, is_shared_esp: bool) -> None:
+    for marker in (
+        target / "etc" / "cruor-live-autologin",
+        target / "etc" / "profile.d" / "live-motd.sh",
+    ):
+        if marker.exists():
+            marker.unlink()
+
+    if (target / "usr" / "bin" / "doas").exists():
+        doas_conf = target / "etc" / "doas.conf"
+        doas_conf.write_text("permit persist :wheel\npermit nopass root\n", encoding="utf-8")
+        doas_conf.chmod(0o600)
+
+    (target / "etc" / "hostname").write_text(f"{plan.hostname}\n", encoding="utf-8")
+    (target / "etc" / "timezone").write_text(f"{plan.timezone}\n", encoding="utf-8")
+    zi = target / "usr" / "share" / "zoneinfo" / plan.timezone
+    lt = target / "etc" / "localtime"
+    if zi.is_file():
+        if lt.exists() or lt.is_symlink():
+            lt.unlink()
+        lt.symlink_to(f"/usr/share/zoneinfo/{plan.timezone}")
+
+    prof_d = target / "etc" / "profile.d"
+    prof_d.mkdir(parents=True, exist_ok=True)
+    xkb_opts = "grp:alt_shift_toggle" if "," in plan.keymap else ""
+    (prof_d / "keymap.sh").write_text(
+        f'export XKB_DEFAULT_LAYOUT="{plan.keymap}"\n'
+        + (f'export XKB_DEFAULT_OPTIONS="{xkb_opts}"\n' if xkb_opts else ""),
+        encoding="utf-8",
+    )
+
+    fstab_lines = [
+        "# /etc/fstab (CruorLinux Btrfs subvolumes, initramfs-free)",
+        f"PARTUUID={root_uuid}  /            btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@           0 0",
+    ]
+    if plan.home_part and home_uuid:
+        fs = home_fstype or "btrfs"
+        opts = "rw,relatime,compress=zstd:1,space_cache=v2" if fs == "btrfs" else "rw,relatime"
+        fstab_lines.append(f"PARTUUID={home_uuid}  /home        {fs}  {opts}  0 2")
+    else:
+        fstab_lines.append(
+            f"PARTUUID={root_uuid}  /home        btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@home       0 0"
+        )
+    fstab_lines.extend([
+        f"PARTUUID={root_uuid}  /games       btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@games      0 0",
+        f"PARTUUID={root_uuid}  /persist     btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@persist    0 0",
+        f"PARTUUID={root_uuid}  /.snapshots  btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@snapshots  0 0",
+        "tmpfs                /tmp         tmpfs  rw,nosuid,nodev,size=50%                                       0 0",
+        "tmpfs                /var/tmp     tmpfs  rw,nosuid,nodev,size=25%                                       0 0",
+        "tmpfs                /var/cache   tmpfs  rw,nosuid,nodev,size=25%                                       0 0",
+    ])
+    if esp_uuid:
+        fstab_lines.append(
+            f"PARTUUID={esp_uuid}   /boot        vfat   rw,relatime,fmask=0022,dmask=0022,codepage=437,shortname=mixed,utf8 0 2"
+        )
+    (target / "etc" / "fstab").write_text("\n".join(fstab_lines) + "\n", encoding="utf-8")
+
+    user = plan.username
+    passwd_p = target / "etc" / "passwd"
+    group_p = target / "etc" / "group"
+    shadow_p = target / "etc" / "shadow"
+
+    pw_lines = passwd_p.read_text(encoding="utf-8").splitlines() if passwd_p.is_file() else []
+    gr_lines = group_p.read_text(encoding="utf-8").splitlines() if group_p.is_file() else []
+    sh_lines = shadow_p.read_text(encoding="utf-8").splitlines() if shadow_p.is_file() else []
+
+    uid, gid = 1000, 1000
+    found_user = False
+    for line in pw_lines:
+        parts = line.split(":")
+        if parts[0] == user and len(parts) >= 4:
+            uid, gid = int(parts[2]), int(parts[3])
+            found_user = True
+            break
+    if not found_user:
+        pw_lines.append(f"{user}:x:{uid}:{gid}:Cruor User:/home/{user}:/bin/bash")
+        passwd_p.write_text("\n".join(pw_lines) + "\n", encoding="utf-8")
+
+    if not any(line.startswith(f"{user}:") for line in gr_lines):
+        gr_lines.append(f"{user}:x:{gid}:")
+    updated_gr = []
+    target_groups = {"audio", "video", "input", "render", "seat", "wheel", "users"}
+    for line in gr_lines:
+        parts = line.split(":")
+        if len(parts) == 4 and parts[0] in target_groups:
+            members = [m for m in parts[3].split(",") if m]
+            if user not in members:
+                members.append(user)
+            parts[3] = ",".join(members)
+            updated_gr.append(":".join(parts))
+        else:
+            updated_gr.append(line)
+    group_p.write_text("\n".join(updated_gr) + "\n", encoding="utf-8")
+
+    root_hash = sha512_hash(plan.root_pw)
+    user_hash = sha512_hash(plan.user_pw)
+    new_sh = []
+    seen_root, seen_user = False, False
+    for line in sh_lines:
+        parts = line.split(":")
+        if parts[0] == "root":
+            parts[1] = root_hash
+            seen_root = True
+            new_sh.append(":".join(parts))
+        elif parts[0] == user:
+            parts[1] = user_hash
+            seen_user = True
+            new_sh.append(":".join(parts))
+        else:
+            new_sh.append(line)
+    if not seen_root:
+        new_sh.insert(0, f"root:{root_hash}:20000:0:99999:7:::")
+    if not seen_user:
+        new_sh.append(f"{user}:{user_hash}:20000:0:99999:7:::")
+    shadow_p.write_text("\n".join(new_sh) + "\n", encoding="utf-8")
+    shadow_p.chmod(0o600)
+
+    user_home = target / "home" / user
+    user_home.mkdir(parents=True, exist_ok=True)
+    skel = target / "etc" / "skel"
+    if skel.is_dir():
+        shutil.copytree(skel, user_home, dirs_exist_ok=True)
+    apply_theme_to_tree(target, user, plan.theme)
+    configure_de(target, plan)
+    _restore_pkg_suid(target)
+
+    if plan.de in ("cruorwm", "console", "other"):
+        for p in (user_home / ".config" / "labwc", target / "etc" / "skel" / ".config" / "labwc"):
+            if p.exists():
+                shutil.rmtree(p, ignore_errors=True)
+
+    run(["chown", "-R", f"{uid}:{gid}", str(user_home)], check=False)
+    games_dir = target / "games"
+    if games_dir.is_dir():
+        run(["chown", f"{uid}:{gid}", str(games_dir)], check=False)
+
+    extra_kargs = ""
+    if plan.gpu != "none" and plan.de != "console":
+        extra_kargs = install_gpu_driver(target, plan)
+
+    world_base = [
+        "filesystem", "iana-etc", "tzdata", "wireless-regdb", "linux-headers",
+        "glibc", "gcc-libs", "zlib-ng", "bzip2", "zstd", "xz", "elfutils",
+        "libxcrypt", "openssl", "ca-certificates", "libcap", "ncurses",
+        "readline", "bash", "coreutils", "grep", "sed", "gawk", "findutils",
+        "diffutils", "tar", "gzip", "file", "procps-ng", "util-linux", "kmod",
+        "eudev", "btrfs-progs", "dosfstools", "e2fsprogs", "shadow", "opendoas",
+        "popt", "efivar", "efibootmgr", "runit", "dhcpcd", "iproute2", "curl",
+        "expat", "libffi", "python", "cruor-pkg", "limine", "intel-ucode",
+        "amd-ucode", "linux-firmware-net", "linux", "iwd",
+    ]
+    if plan.de == "cruorwm":
+        world_base += ["cruor-desktop", "cruor-wm"]
+    elif plan.de == "labwc":
+        world_base += ["cruor-desktop", "labwc"]
+    elif plan.de == "both":
+        world_base += ["cruor-desktop", "cruor-wm", "labwc"]
+    elif plan.de == "other" and plan.other_de in NATIVE_REPO_DES:
+        world_base += ["cruor-desktop", plan.other_de]
+    elif plan.de == "other" and plan.other_de in AUR_DES:
+        world_base += ["cruor-desktop"]
+    if plan.gpu == "nvidia" and plan.de != "console":
+        world_base += ["nvidia-open", "nvidia-utils", "linux-firmware-nvidia"]
+    elif plan.gpu == "amd" and plan.de != "console":
+        world_base += ["linux-firmware-amdgpu"]
+    elif plan.gpu == "intel" and plan.de != "console":
+        world_base += ["linux-firmware-intel"]
+
+    inst_db = target / "var" / "db" / "cruor" / "installed"
+    world_pkgs = sorted({p for p in world_base if (inst_db / p).is_dir()})
+    if world_pkgs:
+        (target / "etc" / "cruor-world").write_text(
+            "# Explicit packages for CruorLinux (used by cruor-pkg autoremove/apply)\n"
+            + "\n".join(world_pkgs) + "\n",
+            encoding="utf-8",
+        )
+
+    var_svc = target / "var" / "service"
+    var_svc.mkdir(parents=True, exist_ok=True)
+    for existing in list(var_svc.iterdir()):
+        existing.unlink()
+
+    enabled = ["agetty-tty1", "agetty-ttyS0", "dhcpcd"]
+    if (target / "etc" / "sv" / "iwd").is_dir() and (target / "usr" / "libexec" / "iwd").is_file():
+        enabled += ["dbus", "iwd"]
+    if (target / "etc" / "sv" / "bluetoothd").is_dir() and (target / "usr" / "libexec" / "bluetooth" / "bluetoothd").is_file():
+        enabled += ["dbus", "bluetoothd"]
+    if plan.de != "console":
+        enabled += ["dbus", "seatd", "ly"]
+
+    for svc in dict.fromkeys(enabled):
+        sv_src = target / "etc" / "sv" / svc
+        if sv_src.is_dir():
+            (var_svc / svc).symlink_to(f"/etc/sv/{svc}")
+
+    if plan.esp_part:
+        efi_cruor = target / "boot" / "EFI" / "cruor"
+        efi_cruor.mkdir(parents=True, exist_ok=True)
+
+        vmlinuz_src = Path("/boot/vmlinuz-cruor")
+        if not vmlinuz_src.is_file() and (target / "boot" / "vmlinuz-cruor").is_file():
+            vmlinuz_src = target / "boot" / "vmlinuz-cruor"
+        if not vmlinuz_src.is_file() and Path("/run/live/medium/boot/vmlinuz-cruor").is_file():
+            vmlinuz_src = Path("/run/live/medium/boot/vmlinuz-cruor")
+        if vmlinuz_src.is_file():
+            shutil.copy2(vmlinuz_src, target / "boot" / "vmlinuz-cruor")
+            shutil.copy2(vmlinuz_src, target / "boot" / "vmlinuz-cruor.prev")
+
+        ucode_lines = []
+        for ucode_name in ("intel-ucode.img", "amd-ucode.img"):
+            for ucode_src in (
+                target / "boot" / ucode_name,
+                Path("/boot") / ucode_name,
+                Path("/run/live/medium/boot") / ucode_name,
+            ):
+                if ucode_src.is_file():
+                    dst = target / "boot" / ucode_name
+                    if ucode_src != dst:
+                        shutil.copy2(ucode_src, dst)
+                    ucode_lines.append(f"    module_path: boot():/{ucode_name}\n")
+                    break
+        ucode_line = "".join(ucode_lines)
+
+        limine_efi = Path("/usr/share/limine/BOOTX64.EFI")
+        if not limine_efi.is_file() and (target / "usr" / "share" / "limine" / "BOOTX64.EFI").is_file():
+            limine_efi = target / "usr" / "share" / "limine" / "BOOTX64.EFI"
+        if limine_efi.is_file():
+            shutil.copy2(limine_efi, efi_cruor / "BOOTX64.EFI")
+            efi_boot = target / "boot" / "EFI" / "BOOT" / "BOOTX64.EFI"
+            if not is_shared_esp or not efi_boot.exists():
+                efi_boot.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(limine_efi, efi_boot)
+
+        prev_kernel = "boot():/vmlinuz-cruor.prev" if (target / "boot" / "vmlinuz-cruor.prev").is_file() else "boot():/vmlinuz-cruor"
+        limine_cfg = f"""timeout: 3
 default_entry: 1
 
 /CruorLinux
     protocol: linux
     path: boot():/vmlinuz-cruor
-    cmdline: root=PARTUUID=${ROOT_UUID} rootfstype=btrfs rootflags=subvol=@,compress=zstd:1 init=/usr/bin/runit-init console=tty0 console=ttyS0,115200
+{ucode_line}    cmdline: root=PARTUUID={root_uuid} rootfstype=btrfs rootflags=subvol=@,compress=zstd:1 init=/usr/bin/runit-init{extra_kargs} console=tty0 console=ttyS0,115200
 
 /CruorLinux (Verbose Debug)
     protocol: linux
     path: boot():/vmlinuz-cruor
-    cmdline: root=PARTUUID=${ROOT_UUID} rootfstype=btrfs rootflags=subvol=@,compress=zstd:1 init=/usr/bin/runit-init loglevel=7 console=tty0 console=ttyS0,115200
-EOF
+{ucode_line}    cmdline: root=PARTUUID={root_uuid} rootfstype=btrfs rootflags=subvol=@,compress=zstd:1 init=/usr/bin/runit-init{extra_kargs} loglevel=7 console=tty0 console=ttyS0,115200
 
-cat > "$WORK/target/etc/fstab" <<EOF
-# /etc/fstab (CruorLinux Btrfs subvolumes)
-PARTUUID=${ROOT_UUID}  /            btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@           0 0
-PARTUUID=${ROOT_UUID}  /home        btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@home       0 0
-PARTUUID=${ROOT_UUID}  /.snapshots  btrfs  rw,relatime,compress=zstd:1,space_cache=v2,subvol=@snapshots  0 0
-PARTUUID=${EFI_UUID}   /boot        vfat   rw,relatime,fmask=0022,dmask=0022,codepage=437,shortname=mixed,utf8 0 2
-EOF
+/CruorLinux (Previous)
+    protocol: linux
+    path: {prev_kernel}
+{ucode_line}    cmdline: root=PARTUUID={root_uuid} rootfstype=btrfs rootflags=subvol=@snapshots/prev,compress=zstd:1 init=/usr/bin/runit-init{extra_kargs} console=tty0 console=ttyS0,115200
+"""
+        (efi_cruor / "limine.conf").write_text(limine_cfg, encoding="utf-8")
+        if not is_shared_esp or not (target / "boot" / "limine.conf").exists():
+            (target / "boot" / "limine.conf").write_text(limine_cfg, encoding="utf-8")
 
-if [ -n "$NEW_HOSTNAME" ]; then
-    printf '%s\n' "$NEW_HOSTNAME" > "$WORK/target/etc/hostname"
-fi
+        if Path("/sys/firmware/efi/efivars").is_dir() and shutil.which("efibootmgr"):
+            pk = run(["lsblk", "-no", "PKNAME", plan.esp_part], check=False, capture=True).stdout.strip()
+            pnum = "".join(ch for ch in plan.esp_part.removeprefix(f"/dev/{pk}") if ch.isdigit()) or "1"
+            if pk and pnum:
+                cur_efi = run(["efibootmgr"], check=False, capture=True).stdout
+                for line in cur_efi.splitlines():
+                    if "CruorLinux" in line and line.startswith("Boot") and "*" in line[:9]:
+                        bnum = line[4:8]
+                        run(["efibootmgr", "-b", bnum, "-B"], check=False)
+                run(
+                    [
+                        "efibootmgr", "-c",
+                        "-d", f"/dev/{pk}",
+                        "-p", pnum,
+                        "-L", "CruorLinux",
+                        "-l", r"\EFI\cruor\BOOTX64.EFI",
+                    ],
+                    check=False,
+                )
 
-if command -v limine >/dev/null 2>&1; then
-    limine bios-install "$DISK" >/dev/null 2>&1 || true
-fi
 
-sync
-echo "[cruor-install] Done! CruorLinux installed to $DISK."
-echo "[cruor-install] EFI PARTUUID=${EFI_UUID}  ROOT PARTUUID=${ROOT_UUID}"
+def execute_install(plan: InstallPlan) -> None:
+    cur_disk = booted_root_disk()
+    if plan.mode == "disk":
+        if not plan.disk or not Path(plan.disk).is_block_device():
+            raise RuntimeError(f"Not a block device: {plan.disk!r}")
+        if cur_disk and os.path.realpath(plan.disk) == os.path.realpath(cur_disk):
+            raise RuntimeError(f"Refusing to overwrite currently booted disk {cur_disk}")
+
+        mps = run(["lsblk", "-ln", "-o", "MOUNTPOINT", plan.disk], check=False, capture=True).stdout.splitlines()
+        for mp in reversed(mps):
+            if mp.strip() and mp.strip() != "[SWAP]":
+                run(["umount", "-R", mp.strip()], check=False)
+
+        esp_uuid = Path("/proc/sys/kernel/random/uuid").read_text().strip()
+        root_uuid = Path("/proc/sys/kernel/random/uuid").read_text().strip()
+
+        print(f"[cruor-install] Partitioning {plan.disk} (GPT: 256M EFI + Btrfs)...")
+        run(["wipefs", "-af", plan.disk])
+        sfdisk_in = (
+            "label: gpt\nunit: sectors\n\n"
+            f'size=256M, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name="CRUOR_EFI", uuid={esp_uuid}\n'
+            f'type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="CRUOR_ROOT", uuid={root_uuid}\n'
+        )
+        run(["sfdisk", "--wipe", "always", plan.disk], input_text=sfdisk_in)
+        run(["udevadm", "settle", "--timeout=5"], check=False)
+        run(["partx", "-u", plan.disk], check=False)
+
+        plan.esp_part = part_dev(plan.disk, 1)
+        plan.root_part = part_dev(plan.disk, 2)
+        run(["mkfs.fat", "-F", "32", "-n", "CRUOR_EFI", plan.esp_part])
+        run(["mkfs.btrfs", "-f", "-L", "CRUOR_ROOT", plan.root_part])
+        is_shared_esp = False
+    else:
+        if not plan.root_part or not Path(plan.root_part).is_block_device():
+            raise RuntimeError(f"Not a block device: {plan.root_part!r}")
+        mps = run(["lsblk", "-ln", "-o", "MOUNTPOINT", plan.root_part], check=False, capture=True).stdout.splitlines()
+        for mp in reversed(mps):
+            if mp.strip() and mp.strip() != "[SWAP]":
+                run(["umount", "-R", mp.strip()], check=False)
+        print(f"[cruor-install] Formatting {plan.root_part} (Btrfs)...")
+        run(["mkfs.btrfs", "-f", "-L", "CRUOR_ROOT", plan.root_part])
+        root_uuid = run(["blkid", "-s", "PARTUUID", "-o", "value", plan.root_part], capture=True).stdout.strip()
+        esp_uuid = run(["blkid", "-s", "PARTUUID", "-o", "value", plan.esp_part], capture=True).stdout.strip() if plan.esp_part else ""
+        if plan.home_part and plan.format_home:
+            run(["mkfs.btrfs", "-f", "-L", "CRUOR_HOME", plan.home_part])
+        is_shared_esp = True
+
+    home_uuid = ""
+    home_fstype = ""
+    if plan.home_part:
+        home_uuid = run(["blkid", "-s", "PARTUUID", "-o", "value", plan.home_part], capture=True).stdout.strip()
+        home_fstype = run(["blkid", "-s", "TYPE", "-o", "value", plan.home_part], check=False, capture=True).stdout.strip() or "btrfs"
+
+    work = Path(tempfile.mkdtemp(prefix="cruor-install-"))
+    raw = work / "raw"
+    src_root = work / "src_root"
+    target = work / "target"
+    for d in (raw, src_root, target):
+        d.mkdir(parents=True, exist_ok=True)
+
+    try:
+        run(["mount", plan.root_part, str(raw)])
+        run(["btrfs", "subvolume", "create", str(raw / "@")])
+        if not plan.home_part:
+            run(["btrfs", "subvolume", "create", str(raw / "@home")])
+        run(["btrfs", "subvolume", "create", str(raw / "@games")])
+        run(["btrfs", "subvolume", "create", str(raw / "@persist")])
+        run(["btrfs", "subvolume", "create", str(raw / "@snapshots")])
+        run(["umount", str(raw)])
+
+        run(["mount", "-o", "subvol=@,compress=zstd:1", plan.root_part, str(target)])
+        for sub in ("boot", "home", "games", "persist", ".snapshots", "dev", "proc", "sys", "run", "tmp", "mnt"):
+            (target / sub).mkdir(parents=True, exist_ok=True)
+        (target / "tmp").chmod(0o1777)
+
+        if plan.home_part:
+            run(["mount", plan.home_part, str(target / "home")])
+        else:
+            run(["mount", "-o", "subvol=@home,compress=zstd:1", plan.root_part, str(target / "home")])
+        run(["mount", "-o", "subvol=@games,compress=zstd:1", plan.root_part, str(target / "games")])
+        run(["mount", "-o", "subvol=@persist,compress=zstd:1", plan.root_part, str(target / "persist")])
+        run(["mount", "-o", "subvol=@snapshots,compress=zstd:1", plan.root_part, str(target / ".snapshots")])
+        if plan.esp_part:
+            run(["mount", plan.esp_part, str(target / "boot")])
+
+        print("[cruor-install] Copying CruorLinux filesystem...")
+        run(["mount", "--bind", "/", str(src_root)])
+        try:
+            tar_src = subprocess.Popen(
+                [
+                    "tar", "--one-file-system", "-C", str(src_root),
+                    "--exclude=./tmp/*", "--exclude=./var/tmp/*",
+                    "--exclude=./run/*", "--exclude=./home/*",
+                    "--exclude=./boot/*", "--exclude=./.snapshots/*",
+                    "-cpf", "-", ".",
+                ],
+                stdout=subprocess.PIPE,
+            )
+            tar_dst = subprocess.Popen(
+                ["tar", "-xpf", "-", "-C", str(target)],
+                stdin=tar_src.stdout,
+            )
+            if tar_src.stdout:
+                tar_src.stdout.close()
+            if tar_dst.wait() != 0 or tar_src.wait() != 0:
+                raise RuntimeError("Filesystem copy failed")
+        finally:
+            run(["umount", str(src_root)], check=False)
+
+        print(f"[cruor-install] Configuring system ({plan.de}, {plan.theme})...")
+        configure_target_system(target, plan, esp_uuid, root_uuid, home_uuid, home_fstype, is_shared_esp)
+
+        p_conf = target / "etc" / "cruor-persist.conf"
+        if p_conf.is_file():
+            for rel in p_conf.read_text(encoding="utf-8", errors="ignore").splitlines():
+                rel = rel.strip()
+                if not rel or rel.startswith("#"):
+                    continue
+                src_p = target / rel.lstrip("/")
+                if src_p.exists():
+                    dst_p = target / "persist" / rel.lstrip("/")
+                    dst_p.parent.mkdir(parents=True, exist_ok=True)
+                    run(["cp", "-a", str(src_p), str(dst_p)], check=False)
+
+        run(["btrfs", "subvolume", "snapshot", "-r", str(target), str(target / ".snapshots" / "prev")], check=False)
+
+        if plan.mode == "disk" and not Path("/sys/firmware/efi").is_dir() and shutil.which("limine"):
+            run(["limine", "bios-install", plan.disk], check=False)
+
+        os.sync()
+    finally:
+        run(["umount", "-R", str(target)], check=False)
+        run(["umount", str(src_root)], check=False)
+        run(["umount", str(raw)], check=False)
+        shutil.rmtree(work, ignore_errors=True)
+
+    print(f"\n{STRINGS['done']}")
+    print(f"EFI PARTUUID={esp_uuid or '-'}  ROOT PARTUUID={root_uuid}")
+
+
+def expand_current() -> int:
+    cur_disk = booted_root_disk()
+    if not cur_disk or not Path(cur_disk).is_block_device():
+        print("ERROR: cannot detect booted disk device.", file=sys.stderr)
+        return 1
+    part2 = part_dev(cur_disk, 2)
+    print(f"[cruor-install] Expanding {part2} on {cur_disk} to 100%...")
+    run(["sfdisk", "--force", "--no-reread", "-N", "2", cur_disk], input_text=",+\n", check=False)
+    run(["partx", "-u", cur_disk], check=False)
+    run(["resizepart", cur_disk, "2"], check=False)
+    run(["btrfs", "filesystem", "resize", "max", "/"])
+    run(["df", "-h", "/"])
+    return 0
+
+
+def _resolve_repo_url(target: Path, override: str) -> str:
+    if override:
+        return override
+    for cfg in (target / "etc" / "cruor-pkg.conf", Path("/etc/cruor-pkg.conf")):
+        if cfg.is_file():
+            for line in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if line.startswith("CRUOR_REPO="):
+                    return line.split("=", 1)[1].strip().strip("\"'")
+    return ""
+
+
+def install_gpu_driver(target: Path, plan: InstallPlan) -> str:
+    gpu_pkgs_map = {
+        "nvidia": ["nvidia-open", "nvidia-utils", "linux-firmware-nvidia"],
+        "amd": ["linux-firmware-amdgpu"],
+        "intel": ["linux-firmware-intel"],
+    }
+    pkgs = gpu_pkgs_map.get(plan.gpu)
+    if not pkgs:
+        return ""
+
+    extra_kargs = ""
+    if plan.gpu == "nvidia":
+        if plan.nvidia_ondemand:
+            mp_dir = target / "etc" / "modprobe.d"
+            mp_dir.mkdir(parents=True, exist_ok=True)
+            (mp_dir / "nvidia-blacklist.conf").write_text(
+                "blacklist nvidia\nblacklist nvidia_drm\nblacklist nvidia_modeset\nblacklist nvidia_uvm\n",
+                encoding="utf-8",
+            )
+        else:
+            extra_kargs = " nvidia_drm.modeset=1 nvidia_drm.fbdev=1"
+            mods_dir = target / "etc" / "modules-load.d"
+            mods_dir.mkdir(parents=True, exist_ok=True)
+            (mods_dir / "nvidia.conf").write_text(
+                "nvidia\nnvidia_modeset\nnvidia_uvm\nnvidia_drm\n",
+                encoding="utf-8",
+            )
+            env_p = target / "etc" / "environment"
+            env_lines = env_p.read_text(encoding="utf-8").splitlines() if env_p.is_file() else []
+            for k, v in (("GBM_BACKEND", "nvidia-drm"), ("__GLX_VENDOR_LIBRARY_NAME", "nvidia")):
+                if not any(ln.startswith(f"{k}=") for ln in env_lines):
+                    env_lines.append(f"{k}={v}")
+            env_p.write_text("\n".join(env_lines) + "\n", encoding="utf-8")
+
+    repo = _resolve_repo_url(target, plan.repo)
+    cruor_pkg = "/usr/bin/cruor-pkg"
+    cmd = [cruor_pkg, "install", "--root", str(target)]
+    if repo:
+        cmd += ["--repo", repo]
+    cmd += pkgs
+
+    print(f"[cruor-install] Installing GPU driver ({plan.gpu}: {', '.join(pkgs)}) from repository...")
+    res = run(cmd, check=False)
+    if plan.gpu == "nvidia" and plan.nvidia_ondemand:
+        mods_dir = target / "etc" / "modules-load.d"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        (mods_dir / "nvidia.conf").write_text("# disabled by --nvidia-ondemand\n", encoding="utf-8")
+    if res.returncode == 0:
+        mod_root = target / "usr" / "lib" / "modules"
+        if mod_root.is_dir() and shutil.which("depmod"):
+            for kdir in mod_root.iterdir():
+                if kdir.is_dir():
+                    run(["depmod", "-b", str(target), kdir.name], check=False)
+        pending = target / "etc" / "profile.d" / "cruor-gpu-pending.sh"
+        if pending.exists():
+            pending.unlink()
+        if plan.gpu == "nvidia":
+            print("[cruor-install] NVIDIA driver ready! For 32-bit Steam/Proton later: doas cruor-pkg install steam nvidia-utils-32bit")
+    else:
+        print(
+            f"[cruor-install] WARNING: Could not download {plan.gpu} driver now (offline or repo unreachable).\n"
+            f"  OS installation will continue cleanly. After reboot with internet, run:\n"
+            f"  doas cruor-pkg install {' '.join(pkgs)}"
+        )
+        prof_d = target / "etc" / "profile.d"
+        prof_d.mkdir(parents=True, exist_ok=True)
+        (prof_d / "cruor-gpu-pending.sh").write_text(
+            "case $- in *i*) ;; *) return ;; esac\n"
+            f"echo '[CruorLinux] Pending GPU setup: doas cruor-pkg install {' '.join(pkgs)} (then remove /etc/profile.d/cruor-gpu-pending.sh)'\n",
+            encoding="utf-8",
+        )
+    return extra_kargs
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="cruor-install", description="CruorLinux Interactive & Unattended Installer")
+    p.add_argument("--disk", default="", help="Erase whole disk and install CruorLinux")
+    p.add_argument("--part", default="", help="Install onto existing root / partition (dual-boot safe)")
+    p.add_argument("--home-part", default="", help="Optional separate /home partition")
+    p.add_argument("--format-home", action="store_true", help="Format --home-part as Btrfs")
+    p.add_argument("--esp", default="", help="Override EFI System Partition (auto-detected by default)")
+    p.add_argument("--de", default="cruorwm", choices=("cruorwm", "cruor-wm", "labwc", "both", "console", "tty", "other"))
+    p.add_argument("--other-de", default="", help="WM/DE when --de other")
+    p.add_argument("--gpu", default="none", choices=("auto", "nvidia", "amd", "intel", "none"))
+    p.add_argument("--nvidia-ondemand", action="store_true", help="Blacklist NVIDIA at boot; load on demand with gpu-on")
+    p.add_argument("--repo", default="", help="Override package repository URL or local directory for GPU drivers")
+    p.add_argument("--theme", default="crimson-noir", choices=THEME_ORDER)
+    p.add_argument("--hostname", default="cruor")
+    p.add_argument("--tz", default="UTC")
+    p.add_argument("--keymap", default="us")
+    p.add_argument("--user", default="cruor")
+    p.add_argument("--password", default="cruor")
+    p.add_argument("--root-password", default="root")
+    p.add_argument("--yes", action="store_true", help="Non-interactive confirmation")
+    p.add_argument("--expand-current", action="store_true", help="Grow current Btrfs root partition to 100%%")
+    return p.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    if os.geteuid() != 0:
+        print("ERROR: run as root (e.g. doas cruor-install).", file=sys.stderr)
+        return 1
+    if args.expand_current:
+        return expand_current()
+
+    gpu_choice = args.gpu
+    if gpu_choice == "auto":
+        det = " ".join(detect_gpu_summary()).lower()
+        if "nvidia" in det:
+            gpu_choice = "nvidia"
+        elif "amd" in det:
+            gpu_choice = "amd"
+        elif "intel" in det:
+            gpu_choice = "intel"
+        else:
+            gpu_choice = "none"
+
+    de_norm = {"cruor-wm": "cruorwm", "tty": "console"}.get(args.de, args.de)
+    plan = InstallPlan(
+        theme=args.theme,
+        de=de_norm,
+        other_de=args.other_de,
+        gpu=gpu_choice,
+        nvidia_ondemand=args.nvidia_ondemand,
+        repo=args.repo,
+        mode="part" if args.part else "disk",
+        disk=args.disk,
+        root_part=args.part,
+        home_part=args.home_part,
+        format_home=args.format_home,
+        esp_part=args.esp,
+        hostname=args.hostname,
+        timezone=args.tz,
+        keymap=args.keymap,
+        username=args.user,
+        user_pw=args.password,
+        root_pw=args.root_password,
+        yes=args.yes,
+    )
+
+    if not args.disk and not args.part:
+        plan = interactive_tui(plan)
+    else:
+        if plan.mode == "part" and not plan.esp_part:
+            _, parts = list_block_devices()
+            plan.esp_part = find_efi_partition(plan.root_part, parts)
+        if not plan.yes:
+            target = plan.disk or plan.root_part
+            ans = input(f"WARNING: target {target} will be formatted. Type YES to continue: ").strip()
+            if ans != "YES":
+                print("Aborted.")
+                return 1
+
+    execute_install(plan)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (EOFError, KeyboardInterrupt):
+        print("\nAborted.")
+        raise SystemExit(1)

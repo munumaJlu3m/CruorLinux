@@ -1,2 +1,9 @@
 #!/bin/sh
+if [ ! -S /run/dbus/system_bus_socket ]; then
+    sleep 1
+    exit 1
+fi
+[ -L /var/run ] || ln -sfn ../run /var/run 2>/dev/null || true
+mkdir -p /var/lib/iwd /run/iwd
+modprobe -q cfg80211 2>/dev/null || true
 exec /usr/libexec/iwd

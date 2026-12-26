@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+
+_modprobe_as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v doas >/dev/null 2>&1; then
+        doas "$@"
+    else
+        echo "gpu-on: root privileges required" >&2
+        exit 1
+    fi
+}
+
+if [ ! -d /sys/module/nvidia ]; then
+    _modprobe_as_root /sbin/modprobe nvidia
+    _modprobe_as_root /sbin/modprobe nvidia_modeset
+    _modprobe_as_root /sbin/modprobe nvidia_uvm
+    _modprobe_as_root /sbin/modprobe nvidia_drm modeset=1 fbdev=1
+fi
+
+if [ "$#" -gt 0 ]; then
+    export __NV_PRIME_RENDER_OFFLOAD=1
+    export __GLX_VENDOR_LIBRARY_NAME=nvidia
+    export __VK_LAYER_NV_optimus=NVIDIA_only
+    exec "$@"
+fi
+
+echo "NVIDIA GPU active."

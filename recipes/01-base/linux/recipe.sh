@@ -1,6 +1,6 @@
 pkgname="linux"
 pkgver="6.18.70"
-pkgrel="3"
+pkgrel="6"
 pkgdesc="CruorLinux Linux kernel (initramfs-free Btrfs, zram, KVM + desktop/gaming hardware)"
 pkgtype="source"
 arch="x86_64"

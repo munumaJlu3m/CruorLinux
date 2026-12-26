@@ -264,6 +264,9 @@ package() {
         args, unknown = parser.parse_known_args(["stage0", "--until", "04-glibc-p1"])
         self.assertEqual(args.cmd, "stage0")
         self.assertEqual(unknown, ["--until", "04-glibc-p1"])
+        args2, unknown2 = parser.parse_known_args(["mkiso", "--out", "/tmp/test.iso"])
+        self.assertEqual(args2.cmd, "mkiso")
+        self.assertEqual(unknown2, ["--out", "/tmp/test.iso"])
 
     def test_remote_http_repo_install_and_tamper_rejection(self) -> None:
         import http.server
@@ -434,7 +437,7 @@ package() {
             self.assertEqual(res2[0][1], "up-to-date")
 
             # Seed steam deps via --nodeps equivalent or empty meta pkg; test _repack_steam directly with dummy existing entry
-            from cruor_pkg.repack import _repack_steam
+            from cruor_pkg.repack import _repack_firefox, _repack_steam
             st_s = self.tmp / "s-old"
             (st_s / "usr" / "lib" / "steam").mkdir(parents=True)
             (st_s / "usr" / "lib" / "steam" / "bin_steam.sh").write_text("old\n", encoding="utf-8")
@@ -445,9 +448,112 @@ package() {
             self.assertEqual(res_steam.full_version, "1.0.0.99-1")
             self.assertTrue((root / "usr" / "bin" / "steam").is_symlink())
             self.assertEqual(db.verify_package("steam"), [])
+
+            # Mock Firefox tar.xz upstream repack
+            ff_src = self.tmp / "ff-src" / "firefox"
+            (ff_src / "browser" / "chrome" / "icons" / "default").mkdir(parents=True)
+            (ff_src / "firefox").write_text("#!/bin/sh\necho ff\n", encoding="utf-8")
+            (ff_src / "firefox-bin").write_text("elf", encoding="utf-8")
+            (ff_src / "application.ini").write_text("[App]\nVersion=163.0.1\n", encoding="utf-8")
+            (ff_src / "browser" / "chrome" / "icons" / "default" / "default128.png").write_bytes(b"png")
+            ff_txz = srv_dir / "firefox-163.0.1.tar.xz"
+            subprocess.run(
+                ["tar", "-cJf", str(ff_txz), "-C", str(self.tmp / "ff-src"), "firefox"],
+                check=True,
+            )
+            st_f = self.tmp / "f-old"
+            (st_f / "usr" / "bin").mkdir(parents=True)
+            (st_f / "usr" / "bin" / "firefox").write_text("old", encoding="utf-8")
+            old_ff = pack_package(st_f, PkgInfo(name="firefox", version="162.0.2", depends=["glibc"]), self.tmp / "deprepo")
+            db.install_archive(old_ff)
+            res_ff = _repack_firefox(root, db, db.list_installed(), dl_url=f"http://127.0.0.1:{port}/{ff_txz.name}")
+            self.assertIsNotNone(res_ff)
+            self.assertEqual(res_ff.full_version, "163.0.1-1")
+            self.assertTrue((root / "usr" / "bin" / "firefox").is_file())
+            self.assertTrue((root / "usr" / "share" / "applications" / "firefox.desktop").is_file())
+            self.assertEqual(db.verify_package("firefox"), [])
+            # Same version again -> skipped
+            self.assertIsNone(_repack_firefox(root, db, db.list_installed(), dl_url=f"http://127.0.0.1:{port}/{ff_txz.name}"))
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_suid_mode_preserved_and_cruor_aur_export(self) -> None:
+        import importlib.util
+        import stat
+        from cruor_pkg.archive import pack_package
+        from cruor_pkg.db import CruorDB
+        from cruor_pkg.models import PkgInfo
+
+        st_suid = self.tmp / "suid-stage"
+        (st_suid / "usr" / "bin").mkdir(parents=True)
+        doas_bin = st_suid / "usr" / "bin" / "mockdoas"
+        doas_bin.write_bytes(b"#!/bin/sh\necho ok\n")
+        os.chmod(doas_bin, 0o4755)
+        pkg_path = pack_package(st_suid, PkgInfo(name="mockdoas", version="1.0", depends=[]), self.tmp / "repo")
+        root = self.tmp / "suid-root"
+        CruorDB(root).install_archive(pkg_path, check_deps=False)
+        mode = stat.S_IMODE(os.lstat(root / "usr" / "bin" / "mockdoas").st_mode)
+        self.assertEqual(mode, 0o4755)
+
+        from importlib.machinery import SourceFileLoader
+        aur_path = Path(__file__).resolve().parents[2] / "recipes" / "05-repack" / "cruor-aur" / "cruor-aur"
+        loader = SourceFileLoader("cruor_aur", str(aur_path))
+        spec = importlib.util.spec_from_loader("cruor_aur", loader)
+        assert spec
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+
+        arch_root = self.tmp / "arch-root"
+        (arch_root / "usr" / "bin").mkdir(parents=True)
+        (arch_root / "usr" / "share" / "applications").mkdir(parents=True)
+        app_bin = arch_root / "usr" / "bin" / "custom-aur-app"
+        app_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(app_bin, 0o755)
+        (arch_root / "usr" / "share" / "applications" / "custom.desktop").write_text(
+            "[Desktop Entry]\nName=Custom AUR App\nExec=custom-aur-app %U\nType=Application\n",
+            encoding="utf-8",
+        )
+        out_bin = self.tmp / "local-bin"
+        out_app = self.tmp / "local-apps"
+        bins, apps = mod.export_desktop(root=arch_root, bin_dir=out_bin, app_dir=out_app)
+        self.assertEqual(bins, 1)
+        self.assertEqual(apps, 1)
+        self.assertIn("/usr/bin/cruor-aur run -- /usr/bin/custom-aur-app", (out_bin / "custom-aur-app").read_text())
+        desktop_txt = (out_app / "cruor-aur-custom.desktop").read_text()
+        self.assertIn("Exec=/usr/bin/cruor-aur run -- custom-aur-app", desktop_txt)
+        self.assertNotIn("%U", desktop_txt)
+
+    def test_cruor_world_autoremove_and_apply(self) -> None:
+        from cruor_pkg.archive import pack_package
+        from cruor_pkg.db import CruorDB, add_to_world, read_world, remove_from_world, write_world
+        from cruor_pkg.models import PkgInfo
+        from cruor_pkg.repo import build_index
+
+        repo = self.tmp / "wrepo"
+        for name, deps in [("liba", []), ("liborphan", []), ("app", ["liba"])]:
+            st = self.tmp / f"st-{name}"
+            (st / "usr" / "bin").mkdir(parents=True)
+            (st / "usr" / "bin" / name).write_text(f"#{name}\n", encoding="utf-8")
+            pack_package(st, PkgInfo(name=name, version="1.0", depends=deps), repo)
+        build_index(repo)
+
+        root = self.tmp / "wroot"
+        db = CruorDB(root)
+        for name in ("liba", "liborphan", "app"):
+            arc = next(repo.glob(f"{name}-*.cruor.tar.zst"))
+            db.install_archive(arc, check_deps=False)
+
+        write_world(root, ["app"])
+        self.assertEqual(read_world(root), ["app"])
+        self.assertEqual(db.find_orphans(read_world(root)), ["liborphan"])
+        removed = db.autoremove_orphans(read_world(root))
+        self.assertEqual([r.name for r in removed], ["liborphan"])
+        self.assertNotIn("liborphan", db.list_installed())
+        self.assertIn("liba", db.list_installed())
+        add_to_world(root, ["liborphan"])
+        remove_from_world(root, ["app"])
+        self.assertEqual(read_world(root), ["liborphan"])
 
 
 if __name__ == "__main__":

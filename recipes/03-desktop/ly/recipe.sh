@@ -1,6 +1,6 @@
 pkgname="ly"
 pkgver="0.6.0"
-pkgrel="4"
+pkgrel="6"
 pkgdesc="Lightweight TUI display manager in C (PAM + Wayland/X11, zero elogind)"
 pkgtype="source"
 arch="x86_64"
@@ -43,6 +43,72 @@ hook = """desktop_crawl(target, config.xsessions, DS_XORG);
     }"""
 assert needle in txt
 open(p, "w").write(txt.replace(needle, hook, 1))
+
+dp = "src/draw.c"
+dtxt = open(dp).read()
+
+old_desk = """void draw_desktop(struct desktop* target)
+{
+	uint16_t len = strlen(target->list[target->cur]);
+
+	if (len > (target->visible_len - 3))
+	{
+		len = target->visible_len - 3;
+	}
+
+	tb_change_cell(
+		target->x,
+		target->y,
+		'<',
+		config.fg,
+		config.bg);
+
+	tb_change_cell(
+		target->x + target->visible_len - 1,
+		target->y,
+		'>',
+		config.fg,
+		config.bg);
+
+	for (uint16_t i = 0; i < len; ++ i)
+	{
+		tb_change_cell(
+			target->x + i + 2,
+			target->y,
+			target->list[target->cur][i],
+			config.fg,
+			config.bg);
+	}
+}"""
+
+new_desk = """void draw_desktop(struct desktop* target)
+{
+	uint16_t len = strlen(target->list[target->cur]);
+	if (len > (target->visible_len - 4))
+	{
+		len = target->visible_len - 4;
+	}
+	uint16_t total = len + 4;
+	uint16_t start_x = (uint16_t)(target->x - 6 + ((target->visible_len + 6 - total) / 2));
+	if (start_x < 2) start_x = target->x;
+
+	tb_change_cell(start_x, target->y, '<', config.fg, config.bg);
+	tb_change_cell(start_x + 1, target->y, ' ', config.fg, config.bg);
+	for (uint16_t i = 0; i < len; ++i)
+	{
+		tb_change_cell(start_x + 2 + i, target->y, target->list[target->cur][i], config.fg, config.bg);
+	}
+	tb_change_cell(start_x + 2 + len, target->y, ' ', config.fg, config.bg);
+	tb_change_cell(start_x + 3 + len, target->y, '>', config.fg, config.bg);
+}"""
+assert old_desk in dtxt
+dtxt = dtxt.replace(old_desk, new_desk, 1)
+open(dp, "w").write(dtxt)
+
+ip = "src/inputs.c"
+itxt = open(ip).read()
+itxt = itxt.replace("tb_set_cursor(target->x + 2, target->y);", "tb_set_cursor(target->x, target->y);", 1)
+open(ip, "w").write(itxt)
 PY
 }
 
@@ -65,6 +131,12 @@ EOF
     install -m644 res/pam.d/ly "$PKGDIR/etc/pam.d/ly"
     cat > "$PKGDIR/etc/ly/config.ini" <<'EOF'
 animate = false
+bg = 0
+fg = 8
+margin_box_h = 3
+margin_box_v = 1
+input_len = 26
+hide_borders = false
 load = true
 save = true
 save_file = /etc/ly/save

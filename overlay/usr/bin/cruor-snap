@@ -1,5 +1,4 @@
 #!/bin/sh
-# Ручное управление Btrfs-снапшотами и точками отката Limine в CruorLinux
 set -eu
 
 SNAP_DIR="/.snapshots"
@@ -17,11 +16,56 @@ _root_partuuid() {
     blkid -s PARTUUID -o value "$dev" 2>/dev/null || true
 }
 
+_write_limine_rollback() {
+    local label="$1" puuid ucode_line="" kpath="boot():/vmlinuz-cruor"
+    [ -w /boot/limine.conf ] || return 0
+    puuid="$(_root_partuuid)"
+    [ -n "$puuid" ] || return 0
+    [ -f /boot/vmlinuz-cruor.prev ] && kpath="boot():/vmlinuz-cruor.prev"
+    [ -f /boot/intel-ucode.img ] && ucode_line="${ucode_line}    module_path: boot():/intel-ucode.img\n"
+    [ -f /boot/amd-ucode.img ] && ucode_line="${ucode_line}    module_path: boot():/amd-ucode.img\n"
+    sed -i '/^\/CruorLinux (Previous)/,/^$/d' /boot/limine.conf
+    python3 -c '
+p = "/boot/limine.conf"
+txt = open(p, encoding="utf-8").read().rstrip() + "\n"
+open(p, "w", encoding="utf-8").write(txt)
+' 2>/dev/null || true
+    printf '\n/CruorLinux (Previous)\n    protocol: linux\n    path: %s\n%b    cmdline: root=PARTUUID=%s rootfstype=btrfs rootflags=subvol=@snapshots/%s,compress=zstd:1 init=/usr/bin/runit-init console=tty0 console=ttyS0,115200\n' \
+        "$kpath" "$ucode_line" "$puuid" "$label" >> /boot/limine.conf
+}
+
+_prune_to_two() {
+    local keep="${1:-prev}" d base
+    [ -d "$SNAP_DIR" ] || return 0
+    for d in "$SNAP_DIR"/*; do
+        [ -d "$d" ] || continue
+        base="$(basename "$d")"
+        [ "$base" = "$keep" ] && continue
+        btrfs subvolume delete "$d" >/dev/null 2>&1 || true
+    done
+}
+
 case "$CMD" in
-    create)
-        label="${2:-manual-$(date -u +%Y%m%d-%H%M%S)}"
+    save-prev)
         mkdir -p "$SNAP_DIR"
+        if [ -d "$SNAP_DIR/prev" ]; then
+            btrfs subvolume delete "$SNAP_DIR/prev" >/dev/null
+        fi
+        btrfs subvolume snapshot -r / "$SNAP_DIR/prev" >/dev/null
+        _prune_to_two "prev"
+        _write_limine_rollback "prev"
+        echo "Saved previous state: $SNAP_DIR/prev (2 states kept)"
+        ;;
+    prune)
+        _prune_to_two "prev"
+        echo "Snapshot prune complete (max 2 system states)."
+        ;;
+    create)
+        label="${2:-prev}"
+        mkdir -p "$SNAP_DIR"
+        [ -d "$SNAP_DIR/$label" ] && btrfs subvolume delete "$SNAP_DIR/$label" >/dev/null
         btrfs subvolume snapshot -r / "$SNAP_DIR/$label"
+        _prune_to_two "$label"
         echo "Snapshot created: $SNAP_DIR/$label"
         ;;
     list)
@@ -36,34 +80,16 @@ case "$CMD" in
         btrfs subvolume delete "$SNAP_DIR/$label"
         ;;
     boot-entry)
-        label="${2:?Usage: cruor-snap boot-entry <name>}"
+        label="${2:-prev}"
         if [ ! -d "$SNAP_DIR/$label" ]; then
             echo "ERROR: snapshot not found: $SNAP_DIR/$label" >&2
             exit 1
         fi
-        boot_label="boot-$label"
-        rm_target="$SNAP_DIR/$boot_label"
-        if [ -d "$rm_target" ]; then
-            btrfs subvolume delete "$rm_target"
-        fi
-        btrfs subvolume snapshot "$SNAP_DIR/$label" "$rm_target"
-        sed -i "s|subvol=@,|subvol=@snapshots/${boot_label},|g; s|subvol=@ |subvol=@snapshots/${boot_label} |g" "$rm_target/etc/fstab"
-        puuid="$(_root_partuuid)"
-        if [ -n "$puuid" ] && [ -w /boot/limine.conf ]; then
-            if ! grep -qF "/CruorLinux (Snapshot: $label)" /boot/limine.conf; then
-                cat >> /boot/limine.conf <<EOF
-
-/CruorLinux (Snapshot: $label)
-    protocol: linux
-    path: boot():/vmlinuz-cruor
-    cmdline: root=PARTUUID=${puuid} rootfstype=btrfs rootflags=subvol=@snapshots/${boot_label},compress=zstd:1 init=/usr/bin/runit-init console=tty0 console=ttyS0,115200
-EOF
-            fi
-        fi
-        echo "Bootable snapshot entry ready: @snapshots/$boot_label"
+        _write_limine_rollback "$label"
+        echo "Bootable rollback entry ready: @snapshots/$label"
         ;;
     rollback)
-        label="${2:?Usage: cruor-snap rollback <name>}"
+        label="${2:-prev}"
         dev="$(_root_btrfs_dev)"
         mnt="/run/cruor-snap-root"
         mkdir -p "$mnt"
@@ -74,13 +100,28 @@ EOF
             echo "ERROR: snapshot not found: @snapshots/$label" >&2
             exit 1
         fi
-        backup="@snapshots/pre-rollback-$(date -u +%Y%m%d-%H%M%S)"
-        mv "$mnt/@" "$mnt/$backup"
+        [ -d "$mnt/@snapshots/rollback-tmp" ] && btrfs subvolume delete "$mnt/@snapshots/rollback-tmp" >/dev/null
+        mv "$mnt/@" "$mnt/@snapshots/rollback-tmp"
         btrfs subvolume snapshot "$mnt/@snapshots/$label" "$mnt/@"
-        echo "Rolled back @ to @snapshots/$label (previous @ saved as $backup). Reboot to apply."
+        if [ -d "$mnt/@persist" ] && [ -f "$mnt/@/etc/cruor-persist.conf" ]; then
+            while IFS= read -r rel || [ -n "$rel" ]; do
+                case "$rel" in
+                    ""|\#*) continue ;;
+                esac
+                src="$mnt/@persist${rel}"
+                if [ -e "$src" ]; then
+                    dst="$mnt/@${rel}"
+                    mkdir -p "$(dirname "$dst")"
+                    rm -rf "$dst"
+                    cp -a "$src" "$dst"
+                fi
+            done < "$mnt/@/etc/cruor-persist.conf"
+        fi
+        btrfs subvolume delete "$mnt/@snapshots/rollback-tmp" >/dev/null || true
+        echo "Rolled back @ to @snapshots/$label (max 2 states kept). Reboot to apply."
         ;;
     *)
-        echo "Usage: cruor-snap {create [name]|list|delete <name>|boot-entry <name>|rollback <name>}" >&2
+        echo "Usage: cruor-snap {save-prev|prune|create [name]|list|delete <name>|boot-entry [name]|rollback [name]}" >&2
         exit 2
         ;;
 esac

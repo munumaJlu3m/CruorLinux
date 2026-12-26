@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .archive import inspect_package
 from .builder import build_recipe, find_project_root, load_profile_env
-from .db import CruorDB
+from .db import CruorDB, add_to_world, read_world, remove_from_world, world_file_path
 from .models import CruorPkgError
 from .repack import sync_upstream_packages
 from .repo import build_index, install_packages, upgrade_packages
@@ -125,21 +125,67 @@ def _cmd_pkg_install(args: argparse.Namespace) -> int:
     if target.endswith(".cruor.tar.zst") or Path(target).is_file():
         db = CruorDB(root_path)
         info = db.install_archive(Path(target).resolve(), force=args.force, check_deps=not args.nodeps)
+        if not args.asdeps and (world_file_path(root_path).is_file() or root_path == Path("/")):
+            add_to_world(root_path, [info.name])
         print(f"INSTALLED {info.name} {info.full_version} ({info.libc})")
         return 0
 
     repo_source = _resolve_repo_source(args.repo, root_path, args.libc, args.arch)
     targets = [target, *args.extra_targets]
     installed = install_packages(targets, root_path, repo_source, force=args.force)
+    if not args.asdeps and (world_file_path(root_path).is_file() or root_path == Path("/")):
+        add_to_world(root_path, targets)
     for info in installed:
         print(f"INSTALLED {info.name} {info.full_version} ({info.libc})")
     return 0
 
 
 def _cmd_pkg_remove(args: argparse.Namespace) -> int:
-    db = CruorDB(Path(args.root).resolve())
+    root_path = Path(args.root).resolve()
+    db = CruorDB(root_path)
     info = db.remove_package(args.name, force=args.force)
+    remove_from_world(root_path, [args.name])
     print(f"REMOVED {info.name} {info.full_version}")
+    return 0
+
+
+def _cmd_pkg_autoremove(args: argparse.Namespace) -> int:
+    root_path = Path(args.root).resolve()
+    world = read_world(root_path)
+    if not world:
+        print("No /etc/cruor-world entries found; skipping autoremove.")
+        return 0
+    db = CruorDB(root_path)
+    removed = db.autoremove_orphans(world, dry_run=args.dry_run)
+    prefix = "WOULD REMOVE" if args.dry_run else "AUTOREMOVED"
+    for info in removed:
+        print(f"{prefix} {info.name} {info.full_version}")
+    if not removed:
+        print("No orphaned packages.")
+    return 0
+
+
+def _cmd_pkg_apply(args: argparse.Namespace) -> int:
+    root_path = Path(args.root).resolve()
+    world = read_world(root_path)
+    if not world:
+        raise CruorPkgError(f"Empty or missing manifest: {world_file_path(root_path)}")
+    repo_source = _resolve_repo_source(args.repo, root_path, args.libc, args.arch)
+    installed_now = set(CruorDB(root_path).list_installed())
+    missing = [n for n in world if n not in installed_now]
+    if missing:
+        for info in install_packages(missing, root_path, repo_source, force=args.force):
+            print(f"INSTALLED {info.name} {info.full_version} ({info.libc})")
+    removed = CruorDB(root_path).autoremove_orphans(world, dry_run=args.dry_run)
+    prefix = "WOULD REMOVE" if args.dry_run else "AUTOREMOVED"
+    for info in removed:
+        print(f"{prefix} {info.name} {info.full_version}")
+    return 0
+
+
+def _cmd_pkg_world(args: argparse.Namespace) -> int:
+    for name in read_world(Path(args.root).resolve()):
+        print(name)
     return 0
 
 
@@ -239,6 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
     pins.add_argument("--repo", default="", help="Repository directory override")
     pins.add_argument("--force", action="store_true", help="Ignore conflicts")
     pins.add_argument("--nodeps", action="store_true", help="Skip dependency checks on archive install")
+    pins.add_argument("--asdeps", action="store_true", help="Do not record package in /etc/cruor-world")
     pins.set_defaults(func=_cmd_pkg_install)
 
     prem = pkg_sub.add_parser("remove", help="Uninstall a package")
@@ -269,16 +316,33 @@ def build_parser() -> argparse.ArgumentParser:
     pupg.set_defaults(func=_cmd_pkg_upgrade)
 
     psync = pkg_sub.add_parser("sync-upstream", help="Check and locally repack third-party apps directly from upstream")
-    psync.add_argument("targets", nargs="*", help="Optional app names (ungoogled-chromium, steam)")
+    psync.add_argument("targets", nargs="*", help="Optional app names (ungoogled-chromium, firefox, steam)")
     psync.add_argument("--root", default="/", help="Target root filesystem path")
     psync.add_argument("--force", action="store_true", help="Force repack even if already latest")
     psync.set_defaults(func=_cmd_pkg_sync_upstream)
+
+    pauto = pkg_sub.add_parser("autoremove", help="Remove orphaned packages not listed in /etc/cruor-world")
+    pauto.add_argument("--root", default="/", help="Target root filesystem path")
+    pauto.add_argument("--dry-run", action="store_true", help="List orphans without removing")
+    pauto.set_defaults(func=_cmd_pkg_autoremove)
+
+    papp = pkg_sub.add_parser("apply", help="Sync installed system to /etc/cruor-world manifest")
+    papp.add_argument("--root", default="/", help="Target root filesystem path")
+    papp.add_argument("--repo", default="", help="Repository directory or URL override")
+    papp.add_argument("--force", action="store_true", help="Ignore conflicts")
+    papp.add_argument("--dry-run", action="store_true", help="Do not remove orphans")
+    papp.set_defaults(func=_cmd_pkg_apply)
+
+    pwrld = pkg_sub.add_parser("world", help="Print /etc/cruor-world manifest")
+    pwrld.add_argument("--root", default="/", help="Target root filesystem path")
+    pwrld.set_defaults(func=_cmd_pkg_world)
 
     for cmd_name, script_file, help_txt in (
         ("stage0", "stage0-toolchain.sh", "Build Stage 0 cross-toolchain and Stage 1 tools"),
         ("chroot", "enter-chroot.sh", "Enter isolated rootless chroot for package builds"),
         ("mkimage", "mkimage.sh", "Build bootable GPT/Btrfs disk image for QEMU or hardware"),
-        ("qemu", "run-qemu.sh", "Boot CruorLinux image in QEMU/KVM"),
+        ("mkiso", "mkiso.sh", "Build single hybrid bootable Live & Installer ISO"),
+        ("qemu", "run-qemu.sh", "Boot CruorLinux image or ISO in QEMU/KVM"),
     ):
         ps = sub.add_parser(cmd_name, help=help_txt)
         ps.set_defaults(func=lambda a, sf=script_file: _cmd_script_delegate(sf, a))
@@ -289,7 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args, unknown = parser.parse_known_args(argv)
-    if getattr(args, "cmd", None) in {"stage0", "chroot", "mkimage", "qemu"}:
+    if getattr(args, "cmd", None) in {"stage0", "chroot", "mkimage", "mkiso", "qemu"}:
         args.script_args = unknown
     elif unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")

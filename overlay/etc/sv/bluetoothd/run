@@ -1,0 +1,4 @@
+#!/bin/sh
+sv check dbus >/dev/null 2>&1 || exit 1
+[ -d /sys/class/bluetooth ] || modprobe -q btusb 2>/dev/null || true
+exec /usr/libexec/bluetooth/bluetoothd -n
